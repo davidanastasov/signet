@@ -141,7 +141,7 @@ func TestVerifyRetriesAndShowsSite(t *testing.T) {
 	dialogs, log := fakePinentry(t, "", "wrong-pin", pin)
 	u := &verify.User{Dialogs: dialogs, Vault: f.vault}
 
-	p := webauthn.Prompt{Operation: webauthn.Login, RPID: "shop.example", Account: "eve\nSign in to bank.example‮"}
+	p := webauthn.Prompt{Operation: webauthn.Login, RPID: "shop.example", Account: "eve\nSign in to bank.example\u202e"}
 	if err := u.Verify(context.Background(), p, f.vault.CheckPIN); err != nil {
 		t.Fatal(err)
 	}

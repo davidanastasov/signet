@@ -40,7 +40,7 @@ while IFS= read -r line; do
 	esac
 done
 `
-	if err := os.WriteFile(program, []byte(script), 0o700); err != nil {
+	if err := os.WriteFile(program, []byte(script), 0o700); err != nil { //nolint:gosec // has to be executable
 		t.Fatal(err)
 	}
 	return program, log
