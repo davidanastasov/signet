@@ -1,0 +1,202 @@
+// Runs the real extension, native host and daemon in a real headless browser,
+// with a throwaway home directory, a private bus and a software TPM.
+//
+// Isolation matters: the bus must not activate services (test/bus.conf), and the
+// browsers get no display and none of the session's environment. With the stock
+// session configuration, a browser asking for secret storage starts ksecretd on
+// the real home and display, which asks the user for the wallet password.
+import { spawn, execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+export const root = new URL("../..", import.meta.url).pathname;
+export const pin = "browser-test-pin";
+export const children = [];
+export const start = (cmd, args, options = {}) => {
+  const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], ...options });
+  child.log = "";
+  children.push(child);
+  child.stderr?.on("data", (d) => (child.log += d));
+  return child;
+};
+export const line = (stream, pattern = /(.+)\n/) =>
+  new Promise((resolve, reject) => {
+    let text = "";
+    stream.on("data", (d) => {
+      text += d;
+      const m = text.match(pattern);
+      if (m) resolve(m[1]);
+    });
+    stream.on("end", () => reject(new Error(`no match for ${pattern} in: ${text}`)));
+  });
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export async function until(what, check) {
+  for (let i = 0; i < 300; i++) {
+    if (await check()) return;
+    await sleep(50);
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+// A browser is { open(url), evaluate(expression), close() }.
+
+async function firefox(home, env) {
+  const profile = join(home, "profile");
+  mkdirSync(profile);
+  const child = start("firefox", ["--headless", "--no-remote", "--profile", profile, "--remote-debugging-port", "0"], { env });
+  const base = await line(child.stderr, /WebDriver BiDi listening on (ws:\/\/\S+)/);
+  const ws = new WebSocket(`${base}/session`);
+  await new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = reject)));
+  const send = rpc((text) => ws.send(text), (fn) => (ws.onmessage = (e) => fn(e.data)));
+  await send("session.new", { capabilities: {} });
+  await send("webExtension.install", { extensionData: { type: "path", path: join(root, "build/webext/firefox") } });
+  const { contexts } = await send("browsingContext.getTree", {});
+  const context = contexts[0].context;
+  return {
+    open: (url) => send("browsingContext.navigate", { context, url, wait: "complete" }),
+    evaluate: async (expression) => {
+      const r = await send("script.evaluate", { expression, target: { context }, awaitPromise: true, userActivation: true });
+      if (r.type !== "success") throw new Error(JSON.stringify(r.exceptionDetails));
+      return r.result.value;
+    },
+    close: () => child.kill("SIGKILL"),
+  };
+}
+
+async function brave(home, env) {
+  const child = start("brave", [
+    "--headless=new", "--password-store=basic", "--no-first-run", "--disable-gpu", `--user-data-dir=${join(home, ".config/BraveSoftware/Brave-Browser")}`,
+    "--remote-debugging-pipe", "--enable-unsafe-extension-debugging", "about:blank",
+  ], { env, stdio: ["ignore", "pipe", "pipe", "pipe", "pipe"] });
+  let buffer = "";
+  const send = rpc((text) => child.stdio[3].write(text + "\0"), (fn) =>
+    child.stdio[4].on("data", (d) => {
+      buffer += d;
+      const parts = buffer.split("\0");
+      buffer = parts.pop();
+      parts.forEach(fn);
+    }));
+  await send("Extensions.loadUnpacked", { path: join(root, "build/webext/chromium") });
+  await sleep(500);
+  const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+  const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
+  return {
+    open: async (url) => {
+      await send("Page.navigate", { url }, sessionId);
+      await until("page", async () =>
+        (await send("Runtime.evaluate", { expression: "document.readyState + location.origin", returnByValue: true }, sessionId)).result.value === "complete" + new URL(url).origin);
+    },
+    evaluate: async (expression) => {
+      const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: true }, sessionId);
+      if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
+      return r.result.value;
+    },
+    close: () => child.kill("SIGKILL"),
+  };
+}
+
+function rpc(write, listen) {
+  let next = 1;
+  const pending = new Map();
+  listen((text) => {
+    const m = JSON.parse(text);
+    const p = pending.get(m.id);
+    if (!p) return;
+    pending.delete(m.id);
+    if (m.error) p.reject(new Error(JSON.stringify(m)));
+    else p.resolve(m.result);
+  });
+  return (method, params, sessionId) =>
+    new Promise((resolve, reject) => {
+      pending.set(next, { resolve, reject });
+      write(JSON.stringify({ id: next++, method, params, sessionId }));
+    });
+}
+
+// A pinentry that answers with the next line of a file: a PIN, CANCEL, or HANG.
+function pinentry(dir) {
+  const path = join(dir, "pinentry");
+  writeFileSync(path, `#!/bin/sh
+cd "${dir}"; echo OK
+while IFS= read -r l; do
+  printf '%s\\n' "$l" >>log
+  case $l in
+  GETPIN) a=$(head -n 1 answers); sed -i 1d answers
+    case $a in
+    CANCEL) echo "ERR 83886179 cancelled" ;;
+    HANG) echo $$ >hanging; sleep 60 & wait ;;
+    *) echo "D $a"; echo OK ;;
+    esac ;;
+  BYE) echo OK; exit ;;
+  *) echo OK ;;
+  esac
+done
+`, { mode: 0o700 });
+  return path;
+}
+
+// Sets everything up, calls fn, and tears everything down.
+export async function deploy(name, fn) {
+  const home = mkdtempSync(join(tmpdir(), `tpm-passkey-${name}-`));
+  let browser;
+  try {
+    const bin = join(home, "bin");
+    execFileSync("go", ["build", "-o", bin + "/", "./cmd/...", "./test/browser/rp"], { cwd: root });
+    mkdirSync(join(home, "tpm"));
+    const sock = join(home, "sock");
+    start("swtpm", ["socket", "--tpm2", "--tpmstate", `dir=${home}/tpm`, "--server", `type=unixio,path=${sock}`, "--flags", "not-need-init,startup-clear"],
+      { stdio: ["ignore", "ignore", "ignore"] });
+    await until("swtpm", () => existsSync(sock));
+    const bus = await line(start("dbus-daemon", [`--config-file=${join(root, "test/bus.conf")}`, "--nofork", "--print-address"]).stdout);
+    const env = {
+      PATH: process.env.PATH, LANG: process.env.LANG ?? "C.UTF-8", HOME: home, XDG_RUNTIME_DIR: home,
+      DBUS_SESSION_BUS_ADDRESS: bus, TPM_PATH: `unix:${sock}`,
+      TPM_PASSKEY_STATE: join(home, "state"), TPM_PASSKEY_PINENTRY: pinentry(home), MOZ_HEADLESS: "1",
+    };
+    const answers = (...list) => writeFileSync(join(home, "answers"), list.join("\n") + "\n");
+    answers(pin, pin);
+    execFileSync(join(bin, "tpm-passkey"), ["pin", "set"], { env });
+    execFileSync(join(root, "scripts/install-host.sh"), [join(bin, "tpm-passkey-host")], { env });
+    const daemon = start(join(bin, "tpm-passkeyd"), ["-insecure-callers", "-allow", join(bin, "tpm-passkey-host")], { env });
+    await until("daemon", () => daemon.log.includes("ready"));
+    browser = await browsers[name](home, env);
+    // Opens a page and returns a function that runs code in it.
+    const open = async (url) => {
+      await browser.open(url);
+      return async (code) => JSON.parse(await browser.evaluate(`(async () => {
+        const post = async (u, b, method = "POST") => (await fetch(u, {method, body: b && JSON.stringify(b), headers: {"Content-Type": "application/json"}})).json();
+        try { return JSON.stringify((await (${code})) ?? null); }
+        catch (e) { return JSON.stringify({exception: e.name, message: e.message}); }
+      })()`));
+    };
+    await fn({ home, env, bin, daemon, answers, open });
+  } catch (e) {
+    if (children.length) console.error(children.map((c) => c.log).filter((l) => l?.includes("tpm-passkey")).join("\n"));
+    throw e;
+  } finally {
+    browser?.close();
+    for (const c of children.splice(0)) c.kill("SIGKILL");
+    await sleep(300);
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+}
+
+export const browsers = { firefox, brave };
+
+// Runs test in each browser named on the command line, or all.
+export async function main(test) {
+  const names = process.argv.slice(2);
+  execFileSync(join(root, "scripts/webext.sh"));
+  let failed = false;
+  for (const name of names.length ? names : Object.keys(browsers)) {
+    try {
+      await Promise.race([test(name), sleep(90_000).then(() => { throw new Error("timeout"); })]);
+    } catch (e) {
+      failed = true;
+      console.error(`${name}: FAILED:`, e);
+      for (const c of children.splice(0)) c.kill("SIGKILL");
+    }
+  }
+  process.exit(failed ? 1 : 0);
+}

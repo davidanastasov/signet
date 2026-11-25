@@ -35,7 +35,7 @@ type deployment struct {
 // startBus runs a private dbus-daemon, so the session bus is never involved.
 func startBus(t *testing.T) string {
 	t.Helper()
-	cmd := exec.Command("dbus-daemon", "--session", "--nofork", "--print-address")
+	cmd := exec.Command("dbus-daemon", "--config-file=../bus.conf", "--nofork", "--print-address")
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
