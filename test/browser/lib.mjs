@@ -137,7 +137,8 @@ done
 }
 
 // Sets everything up, calls fn, and tears everything down.
-export async function deploy(name, fn) {
+// The TPM is a throwaway software one unless tpm names another.
+export async function deploy(name, fn, tpm) {
   const home = mkdtempSync(join(tmpdir(), `tpm-passkey-${name}-`));
   let browser;
   try {
@@ -145,13 +146,13 @@ export async function deploy(name, fn) {
     execFileSync("go", ["build", "-o", bin + "/", "./cmd/...", "./test/browser/rp"], { cwd: root });
     mkdirSync(join(home, "tpm"));
     const sock = join(home, "sock");
-    start("swtpm", ["socket", "--tpm2", "--tpmstate", `dir=${home}/tpm`, "--server", `type=unixio,path=${sock}`, "--flags", "not-need-init,startup-clear"],
+    if (!tpm) start("swtpm", ["socket", "--tpm2", "--tpmstate", `dir=${home}/tpm`, "--server", `type=unixio,path=${sock}`, "--flags", "not-need-init,startup-clear"],
       { stdio: ["ignore", "ignore", "ignore"] });
-    await until("swtpm", () => existsSync(sock));
+    if (!tpm) await until("swtpm", () => existsSync(sock));
     const bus = await line(start("dbus-daemon", [`--config-file=${join(root, "test/bus.conf")}`, "--nofork", "--print-address"]).stdout);
     const env = {
       PATH: process.env.PATH, LANG: process.env.LANG ?? "C.UTF-8", HOME: home, XDG_RUNTIME_DIR: home,
-      DBUS_SESSION_BUS_ADDRESS: bus, TPM_PATH: `unix:${sock}`,
+      DBUS_SESSION_BUS_ADDRESS: bus, TPM_PATH: tpm ?? `unix:${sock}`,
       TPM_PASSKEY_STATE: join(home, "state"), TPM_PASSKEY_PINENTRY: pinentry(home), MOZ_HEADLESS: "1",
     };
     const answers = (...list) => writeFileSync(join(home, "answers"), list.join("\n") + "\n");
