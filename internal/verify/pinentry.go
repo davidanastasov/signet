@@ -2,6 +2,7 @@ package verify
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -22,17 +23,37 @@ type Pinentry struct {
 }
 
 // FindPinentry returns the program named by TPM_PASSKEY_PINENTRY, or the first
-// graphical pinentry installed.
+// graphical pinentry that starts. Being installed is not enough: distributions
+// ship several in one package, and some lack their libraries.
 func FindPinentry() (Pinentry, error) {
 	if p := os.Getenv("TPM_PASSKEY_PINENTRY"); p != "" {
 		return Pinentry{p}, nil
 	}
-	for _, name := range []string{"pinentry-gnome3", "pinentry-qt", "pinentry-gtk", "pinentry-gtk-2", "pinentry"} {
-		if p, err := exec.LookPath(name); err == nil {
-			return Pinentry{p}, nil
-		}
+	names := []string{"pinentry-gnome3", "pinentry-qt", "pinentry-gtk", "pinentry-gtk-2", "pinentry"}
+	if strings.Contains(os.Getenv("XDG_CURRENT_DESKTOP"), "KDE") {
+		names = append([]string{"pinentry-qt"}, names...)
 	}
-	return Pinentry{}, errors.New("no pinentry program found")
+	problems := []error{errors.New("no working pinentry program found")}
+	for _, name := range names {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			continue
+		}
+		p := Pinentry{path}
+		if err := p.greet(); err != nil {
+			problems = append(problems, fmt.Errorf("%s: %w", name, err))
+			continue
+		}
+		return p, nil
+	}
+	return Pinentry{}, errors.Join(problems...)
+}
+
+// greet starts the program and says goodbye. It shows nothing.
+func (p Pinentry) greet() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return p.run(ctx, Dialog{}, "NOP", func(string) {})
 }
 
 // Dialog is what to show.
@@ -49,6 +70,8 @@ func (p Pinentry) AskPIN(ctx context.Context, d Dialog) (string, error) {
 	err := p.run(ctx, d, "GETPIN", func(data string) { pin = data })
 	return pin, err
 }
+
+var errStopped = errors.New("pinentry stopped unexpectedly")
 
 // errNotOK is the third button.
 var errNotOK = errors.New("declined")
@@ -70,6 +93,8 @@ func (p Pinentry) run(ctx context.Context, d Dialog, command string, data func(s
 	if err != nil {
 		return err
 	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -80,8 +105,11 @@ func (p Pinentry) run(ctx context.Context, d Dialog, command string, data func(s
 	defer func() {
 		_ = stdin.Close()
 		_ = cmd.Wait()
-		if ctx.Err() != nil {
+		switch {
+		case ctx.Err() != nil:
 			err = ctx.Err()
+		case errors.Is(err, errStopped) && stderr.Len() > 0:
+			err = fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
 		}
 	}()
 
@@ -104,7 +132,7 @@ func (p Pinentry) run(ctx context.Context, d Dialog, command string, data func(s
 				data(assuanDecode(rest))
 			}
 		}
-		return errors.Join(errors.New("pinentry stopped unexpectedly"), out.Err())
+		return errors.Join(errStopped, out.Err())
 	}
 	send := func(line string) error {
 		if _, err := fmt.Fprintln(stdin, line); err != nil {

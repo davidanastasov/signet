@@ -201,3 +201,33 @@ func TestChoose(t *testing.T) {
 		t.Fatalf("want ErrCancelled, got %v", err)
 	}
 }
+
+// A pinentry that is installed but cannot start, as pinentry-gnome3 without its
+// libraries, must be passed over.
+func TestFindPinentrySkipsBroken(t *testing.T) {
+	dir := t.TempDir()
+	broken := "#!/bin/sh\necho 'libgcr-base-3.so.1: cannot open shared object file' >&2\nexit 127\n"
+	if err := os.WriteFile(filepath.Join(dir, "pinentry-gnome3"), []byte(broken), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TPM_PASSKEY_PINENTRY", "")
+	t.Setenv("XDG_CURRENT_DESKTOP", "KDE")
+	t.Setenv("PATH", dir)
+	_, err := verify.FindPinentry()
+	if err == nil || !strings.Contains(err.Error(), "libgcr-base-3.so.1") {
+		t.Fatalf("broken pinentry: %v", err)
+	}
+
+	program, _ := tpmtest.FakePinentry(t, dir)
+	t.Setenv("PATH", dir+":/usr/bin")
+	if err := os.Rename(program, filepath.Join(dir, "pinentry-qt")); err != nil {
+		t.Fatal(err)
+	}
+	for _, desktop := range []string{"KDE", "GNOME"} {
+		t.Setenv("XDG_CURRENT_DESKTOP", desktop)
+		p, err := verify.FindPinentry()
+		if err != nil || p.Program != filepath.Join(dir, "pinentry-qt") {
+			t.Fatalf("%s: %v, %v", desktop, p, err)
+		}
+	}
+}
