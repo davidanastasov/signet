@@ -19,8 +19,12 @@ func TestRPID(t *testing.T) {
 		{"https://a.b.example.co.uk", "example.co.uk", "example.co.uk"},
 		{"http://localhost:3000", "localhost", "localhost"},
 		{"https://me.github.io", "me.github.io", "me.github.io"},
+		// Private names, as used on home networks.
+		{"https://id.pi.internal", "id.pi.internal", "id.pi.internal"},
+		{"https://id.pi.internal", "pi.internal", "pi.internal"},
 
 		{"https://example.com", "com", ""},
+		{"https://id.pi.internal", "internal", ""},
 		{"https://example.co.uk", "co.uk", ""},
 		{"https://me.github.io", "github.io", ""},
 		{"https://example.com", "login.example.com", ""},
