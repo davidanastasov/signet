@@ -85,6 +85,11 @@ func (p Pinentry) run(ctx context.Context, d Dialog, command string, data func(s
 		}
 	}()
 
+	// The kill does not reach children of a pinentry wrapper, and one of those
+	// could keep the pipe open.
+	stop := context.AfterFunc(ctx, func() { _ = stdout.Close() })
+	defer stop()
+
 	out := bufio.NewScanner(stdout)
 	reply := func() error {
 		for out.Scan() {

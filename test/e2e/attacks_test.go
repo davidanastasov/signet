@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -96,6 +97,32 @@ func execAttack(bus string) {
 		panic(err)
 	}
 	panic(syscall.Exec("/usr/bin/busctl", []string{"busctl", "--address=" + bus, "monitor"}, os.Environ()))
+}
+
+// The native host is an allowed caller, and any process can start it and claim
+// to be the extension, with any origin. This succeeds too.
+func TestAttackRunsNativeHost(t *testing.T) {
+	host := build(t, "../../cmd/tpm-passkey-host")
+	d := deploy(t, []string{host}, "CANCEL")
+	cmd := exec.Command(host)
+	cmd.Env = append(os.Environ(), "DBUS_SESSION_BUS_ADDRESS="+d.bus)
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	msg := `{"command":"create","origin":"https://bank.example","options":{"challenge":"AAAA","user":{"id":"AAAA","name":"x"}}}`
+	if err := binary.Write(in, binary.NativeEndian, uint32(len(msg))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.Write([]byte(msg)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the dialog the attack causes", func() bool { return prompted(d) })
+	report("1a-daemon (runs native host)", "prompts user", "caller check does not help; the PIN dialog names the site")
 }
 
 func TestAttackStolenFiles(t *testing.T) {

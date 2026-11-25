@@ -248,8 +248,8 @@ func TestDBusErrors(t *testing.T) {
 
 func TestDBusOneAtATimeAndCancelOnDisconnect(t *testing.T) {
 	d := deploy(t, []string{self(t)})
-	// A dialog that stays open until killed.
-	hang := "#!/bin/sh\necho OK\nwhile read -r l; do case $l in GETPIN) touch " + d.dir + "/open; exec sleep 60;; *) echo OK;; esac; done\n"
+	// A dialog that stays open until killed, with a child that holds its output.
+	hang := "#!/bin/sh\necho OK\nwhile read -r l; do case $l in GETPIN) touch " + d.dir + "/open; sleep 60 & wait;; *) echo OK;; esac; done\n"
 	if err := os.WriteFile(filepath.Join(d.dir, "pinentry"), []byte(hang), 0o700); err != nil {
 		t.Fatal(err)
 	}

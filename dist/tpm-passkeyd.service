@@ -1,0 +1,15 @@
+# Copy to ~/.config/systemd/user/. Expects the programs in /usr/local/bin, which
+# only root can change (the daemon insists on that).
+[Unit]
+Description=TPM passkey service
+PartOf=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=io.github.davidanastasov.TpmPasskey1
+Environment=TPM_PATH=/dev/tpmrm0
+ExecStart=/usr/local/bin/tpm-passkeyd -allow /usr/local/bin/tpm-passkey-host
+Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target

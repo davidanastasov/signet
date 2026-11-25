@@ -1,0 +1,39 @@
+{
+  "manifest_version": 3,
+  "name": "TPM passkeys",
+  "version": "0.1.0",
+  "description": "Passkeys kept in this computer's TPM.",
+  "permissions": [
+    "nativeMessaging"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*/*",
+        "http://localhost/*",
+        "http://*.localhost/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://*/*",
+        "http://localhost/*",
+        "http://*.localhost/*"
+      ],
+      "js": [
+        "page.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1+xIhdRAvAG/fSYQraG+Mje/3zUef7FpAdQECoEec6hyCXwhzj18BBamMaSs1LV7j1xs4eAlOr33x1sqWGBFqDV2NyDpURqoBS3/KP0Kq49P6fD4qdKpAfBLAAhOgjH8TD1mV7IhcYVg171drdQ2nhe+mSU/rCGSl8iS8W3RWKaDshDEE7q0DQhJjjmO4tXToRGfATtuOPQgjL0T+4yAOWVvpfLM5OyNIBYltnW3FLU94c+AgS41L+IOtDqcgYF6saEm5fDqVbm+e8MhFS0TrvOfd/cD1NrUAVoo+TyCIhQg4trlKsvpnHQZsypYg7yOKw/PgRsjznndsoBA2HVVwwIDAQAB",
+  "minimum_chrome_version": "116",
+  "background": {
+    "service_worker": "background.js"
+  }
+}

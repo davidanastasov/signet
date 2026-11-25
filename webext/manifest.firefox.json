@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "TPM passkeys",
+  "version": "0.1.0",
+  "description": "Passkeys kept in this computer's TPM.",
+  "permissions": [
+    "nativeMessaging"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*/*",
+        "http://localhost/*",
+        "http://*.localhost/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://*/*",
+        "http://localhost/*",
+        "http://*.localhost/*"
+      ],
+      "js": [
+        "page.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ],
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "tpm-passkey@davidanastasov.github.io",
+      "strict_min_version": "128.0"
+    }
+  }
+}

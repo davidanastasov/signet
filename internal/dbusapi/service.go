@@ -3,6 +3,7 @@ package dbusapi
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -216,10 +217,15 @@ func (s *Service) makeCredential(sender dbus.Sender, request map[string]dbus.Var
 		if err != nil {
 			return nil, err
 		}
+		spki, err := x509.MarshalPKIXPublicKey(rsp.PublicKey)
+		if err != nil {
+			return nil, err
+		}
 		return map[string]dbus.Variant{
 			"credentialId":      dbus.MakeVariant(rsp.CredentialID),
 			"authData":          dbus.MakeVariant(rsp.AuthData),
 			"attestationObject": dbus.MakeVariant(rsp.AttestationObject),
+			"publicKey":         dbus.MakeVariant(spki),
 		}, nil
 	})
 }

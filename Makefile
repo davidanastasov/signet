@@ -1,7 +1,7 @@
 GOLANGCI := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 export TPM_PATH ?= tcp:127.0.0.1:2321
 
-.PHONY: build test lint swtpm swtpm-stop run refs
+.PHONY: browser-test webext build test lint swtpm swtpm-stop run refs
 
 build:
 	go build -o bin/ ./cmd/...
@@ -31,3 +31,9 @@ refs:
 	ln -sfn ../../linux-id refs/linux-id
 	ln -sfn ../../credentialsd refs/credentialsd
 
+webext:
+	scripts/webext.sh
+
+# Headless Firefox and Brave, with a throwaway home, private bus and software TPM.
+browser-test:
+	node test/browser/run.mjs
