@@ -36,4 +36,4 @@ webext:
 
 # Headless Firefox and Brave, with a throwaway home, private bus and software TPM.
 browser-test:
-	node test/browser/run.mjs
+	node test/browser/run.mjs && node test/browser/cert.mjs

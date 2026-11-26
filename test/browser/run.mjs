@@ -5,7 +5,7 @@ import { join } from "node:path";
 import assert from "node:assert/strict";
 import { deploy, line, main, pin, start, until } from "./lib.mjs";
 
-const test = (name) => deploy(name, async ({ home, env, bin, answers, open }) => {
+const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, open }) => {
   const url = await line(start(join(bin, "rp"), [], { env }).stdout);
   const attempt = await open(url);
   const check = async (what, code, want) => {
@@ -53,6 +53,9 @@ const test = (name) => deploy(name, async ({ home, env, bin, answers, open }) =>
   assert.ok(existsSync(join(home, "hanging")), "the dialog was not open");
   const pid = readFileSync(join(home, "hanging"), "utf8").trim();
   await until("the dialog to close", () => !existsSync(`/proc/${pid}`));
+  // The daemon serves one request at a time; a new one before it has finished
+  // cancelling would be answered "busy".
+  await until("the daemon to finish the cancelled request", () => /failed method=GetAssertion error=.*cancel/.test(daemon.log));
   console.log(`${name}: ok: abort closes the dialog`);
   answers(pin);
   await check("login after abort", "login()", { ok: true, uv: true, count: 4 });

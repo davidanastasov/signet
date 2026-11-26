@@ -4,7 +4,9 @@
   "version": "0.1.0",
   "description": "Passkeys kept in this computer's TPM.",
   "permissions": [
-    "nativeMessaging"
+    "nativeMessaging",
+    "webRequest",
+    "webRequestBlocking"
   ],
   "content_scripts": [
     {
@@ -41,5 +43,8 @@
       "id": "tpm-passkey@davidanastasov.github.io",
       "strict_min_version": "128.0"
     }
-  }
+  },
+  "host_permissions": [
+    "https://*/*"
+  ]
 }

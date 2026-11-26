@@ -60,6 +60,18 @@ async function firefox(home, env) {
       if (r.type !== "success") throw new Error(JSON.stringify(r.exceptionDetails));
       return r.result.value;
     },
+    // Clicks through a certificate warning as a user would: Advanced, then Accept the Risk.
+    clickThrough: async (url) => {
+      await send("browsingContext.navigate", { context, url, wait: "complete" }).catch(() => {});
+      const card = "document.querySelector('net-error-card')?.shadowRoot";
+      const value = async (expression) =>
+        (await send("script.evaluate", { expression, target: { context }, awaitPromise: true })).result?.value;
+      await until("warning page", async () => (await value(`!!${card}?.querySelector('#advanced-button')`)) === true);
+      await value(`${card}.querySelector('#advanced-button').click()`);
+      await until("accept button", async () => (await value(`${card}.querySelector('#exception-button')?.disabled === false`)) === true);
+      await value(`${card}.querySelector('#exception-button').click()`);
+      await until("the page", async () => (await value("document.readyState + !!window.isSecureContext + !document.querySelector('net-error-card')")) === "completetruetrue");
+    },
     close: () => child.kill("SIGKILL"),
   };
 }
@@ -91,6 +103,18 @@ async function brave(home, env) {
       const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: true }, sessionId);
       if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
       return r.result.value;
+    },
+    // Clicks through a certificate warning, through the warning page's own controller.
+    clickThrough: async (url) => {
+      await send("Page.navigate", { url }, sessionId);
+      // During the navigation an evaluation may never return, so each try has a time limit.
+      const value = (expression) => Promise.race([
+        send("Runtime.evaluate", { expression, returnByValue: true }, sessionId).then((r) => r.result?.value),
+        sleep(500),
+      ]);
+      await until("warning page", async () => (await value("typeof certificateErrorPageController")) === "object");
+      await value("certificateErrorPageController.proceed()");
+      await until("the page", async () => (await value("document.readyState + typeof certificateErrorPageController")) === "completeundefined");
     },
     close: () => child.kill("SIGKILL"),
   };
@@ -171,7 +195,7 @@ export async function deploy(name, fn, tpm) {
         catch (e) { return JSON.stringify({exception: e.name, message: e.message}); }
       })()`));
     };
-    await fn({ home, env, bin, daemon, answers, open });
+    await fn({ home, env, bin, daemon, answers, open, browser });
   } catch (e) {
     if (children.length) console.error(children.map((c) => c.log).filter((l) => l?.includes("tpm-passkey")).join("\n"));
     throw e;
