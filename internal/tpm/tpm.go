@@ -66,18 +66,27 @@ func (l Lockout) Remaining() uint32 {
 // state in the TPM between operations. It is safe for concurrent use.
 type TPM struct {
 	mu   sync.Mutex
+	path string
 	open func() (transport.TPMCloser, error)
 }
 
-// New returns a TPM for a path specification (see openPath).
+// New returns a TPM for a path specification (see openPath). An empty path
+// means the machine's only TPM; New fails if there is none or more than one.
 func New(path string) (*TPM, error) {
-	t := &TPM{open: func() (transport.TPMCloser, error) { return openPath(path) }}
+	path, err := resolvePath(path)
+	if err != nil {
+		return nil, err
+	}
+	t := &TPM{path: path, open: func() (transport.TPMCloser, error) { return openPath(path) }}
 	conn, err := t.open()
 	if err != nil {
 		return nil, err
 	}
 	return t, conn.Close()
 }
+
+// Path is the path specification of the TPM in use.
+func (t *TPM) Path() string { return t.path }
 
 // srk is the loaded primary storage key every other object hangs off.
 type srk struct {

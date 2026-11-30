@@ -72,7 +72,7 @@ func run(allow []string, insecure bool) error {
 	if _, err := dbusapi.Serve(conn, callers, auth, st, vault); err != nil {
 		return err
 	}
-	slog.Info("ready", "name", dbusapi.Name, "state", dir, "tpm", os.Getenv("TPM_PATH"), "callers", allow)
+	slog.Info("ready", "name", dbusapi.Name, "state", dir, "tpm", dev.Path(), "callers", allow)
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)

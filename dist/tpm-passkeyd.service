@@ -7,7 +7,7 @@ PartOf=graphical-session.target
 [Service]
 Type=dbus
 BusName=io.github.davidanastasov.TpmPasskey1
-Environment=TPM_PATH=/dev/tpmrm0
+# Uses the machine's only TPM. With several, add Environment=TPM_PATH=/dev/tpmrmN.
 ExecStart=/usr/local/bin/tpm-passkeyd -allow /usr/local/bin/tpm-passkey-host
 Restart=on-failure
 

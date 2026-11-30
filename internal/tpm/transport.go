@@ -7,9 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
+	"os"
 	"strings"
 	"syscall"
+	"testing"
 	"time"
 
 	"github.com/google/go-tpm/tpm2/transport"
@@ -19,6 +22,45 @@ import (
 // maxResponse is far above any TPM 2.0 response size (usually 4096).
 const maxResponse = 64 * 1024
 
+// sysTPMRM is where the kernel lists its TPM resource-manager devices.
+const sysTPMRM = "/sys/class/tpmrm"
+
+// resolvePath turns an empty path specification into the machine's only TPM.
+func resolvePath(spec string) (string, error) {
+	if spec != "" {
+		return spec, nil
+	}
+	// Tests must never reach the real TPM, so a test binary never looks for one.
+	if testing.Testing() {
+		return "", errors.New("no TPM selected: tests must name a software TPM")
+	}
+	return detect(sysTPMRM)
+}
+
+// detect returns the one TPM resource-manager device listed in dir. With none,
+// or with several (a firmware TPM next to a discrete one, a vTPM proxy), it
+// refuses to guess: keys made on one TPM are useless on another.
+func detect(dir string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("look for a TPM: %w", err)
+	}
+	var found []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "tpmrm") {
+			found = append(found, "/dev/"+e.Name())
+		}
+	}
+	switch len(found) {
+	case 0:
+		return "", errors.New("no TPM found: set TPM_PATH to /dev/tpmrmN, unix:<socket> or tcp:<host:port>")
+	case 1:
+		return found[0], nil
+	default:
+		return "", fmt.Errorf("found %d TPMs (%s): set TPM_PATH to the one to use", len(found), strings.Join(found, ", "))
+	}
+}
+
 // openPath opens a TPM given a path specification:
 //
 //	/dev/tpmrm0          a kernel TPM device (through the resource manager)
@@ -26,8 +68,6 @@ const maxResponse = 64 * 1024
 //	tcp:host:port        a swtpm data socket over TCP
 func openPath(spec string) (transport.TPMCloser, error) {
 	switch {
-	case spec == "":
-		return nil, errors.New("no TPM selected: set TPM_PATH to /dev/tpmrm0, unix:<socket> or tcp:<host:port>")
 	case strings.HasPrefix(spec, "unix:"):
 		return dialSocket("unix", strings.TrimPrefix(spec, "unix:"))
 	case strings.HasPrefix(spec, "tcp:"):

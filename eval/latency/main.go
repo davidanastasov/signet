@@ -1,4 +1,5 @@
-// Command latency times the TPM operations on the TPM named by TPM_PATH.
+// Command latency times the TPM operations on the TPM named by TPM_PATH
+// (or the machine's only TPM).
 //
 // On a real TPM this creates only transient objects and makes no wrong PIN
 // guesses. The TPM itself may write its "PIN-protected object was used" flag once
@@ -44,7 +45,7 @@ func run(n int) error {
 		{"create key", func() (err error) { key, _, err = dev.NewKey(pin, rp); return }},
 		{"sign (PIN proof + signature)", func() error { _, err := dev.Sign(pin, auth, *key, rp, rp); return err }},
 	}
-	fmt.Printf("TPM %s, %d runs\n\n| operation | median ms | max ms |\n| --- | --- | --- |\n", os.Getenv("TPM_PATH"), n)
+	fmt.Printf("TPM %s, %d runs\n\n| operation | median ms | max ms |\n| --- | --- | --- |\n", dev.Path(), n)
 	for _, s := range steps {
 		var times []time.Duration
 		for range n {

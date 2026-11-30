@@ -27,6 +27,7 @@ const usage = `usage:
   tpm-passkey create [-rk] RPID USER      create a credential
   tpm-passkey sign RPID [ID [PUBKEY]]     sign in, and check the signature
 TPM_PATH selects the TPM: /dev/tpmrm0, unix:<socket> or tcp:<host:port>.
+Without it the machine's only TPM is used.
 `
 
 func main() {
@@ -39,6 +40,7 @@ func main() {
 }
 
 type app struct {
+	tpm   *tpm.TPM
 	store *store.Store
 	vault *verify.Vault
 	user  *verify.User
@@ -64,7 +66,7 @@ func setup() (*app, error) {
 	}
 	vault := verify.NewVault(dev, st)
 	user := &verify.User{Dialogs: dialogs, Vault: vault}
-	return &app{st, vault, user, webauthn.New(vault, st, user)}, nil
+	return &app{dev, st, vault, user, webauthn.New(vault, st, user)}, nil
 }
 
 func run(ctx context.Context, args []string) error {
@@ -105,6 +107,7 @@ func (a *app) status() error {
 	if err != nil {
 		return err
 	}
+	fmt.Printf("TPM:                %s\n", a.tpm.Path())
 	fmt.Printf("PIN set:            %v\n", has)
 	fmt.Printf("failed PIN tries:   %d of %d (whole TPM)\n", l.Failed, l.Max)
 	fmt.Printf("one try returns in: %d s\n", l.Interval)
