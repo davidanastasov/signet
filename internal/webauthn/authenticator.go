@@ -4,7 +4,6 @@ package webauthn
 
 import (
 	"bytes"
-	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/sha256"
@@ -26,8 +25,8 @@ var (
 	ErrUnsupportedAlgorithm = errors.New("no supported algorithm requested")
 	// ErrInvalidRequest means a request field is missing or malformed.
 	ErrInvalidRequest = errors.New("invalid request")
-	// ErrNotVerified means the user was not verified. Nothing is ever released
-	// in that case.
+	// ErrNotVerified means no PIN was given. Nothing is ever released without
+	// one that the TPM accepted.
 	ErrNotVerified = errors.New("user was not verified")
 )
 
@@ -39,41 +38,17 @@ type Keys interface {
 	Sign(pin string, key tpm.Wrapped, rpIDHash, digest [32]byte) ([]byte, error)
 }
 
-// Operation is what the user is asked to approve.
-type Operation int
-
-// The operations.
-const (
-	Register Operation = iota
-	Login
-)
-
-// Prompt describes a ceremony to the user.
-type Prompt struct {
-	Operation Operation
-	RPID      string
-	Account   string // may be empty
-}
-
-// User interacts with the person at the machine.
-type User interface {
-	// Verify asks for the PIN and passes it to use, asking again while use
-	// reports tpm.ErrWrongPIN. It returns nil only if use did.
-	Verify(ctx context.Context, p Prompt, use func(pin string) error) error
-	// Choose asks which account to use and returns its index.
-	Choose(ctx context.Context, rpID string, accounts []string) (int, error)
-}
-
-// Authenticator is a WebAuthn platform authenticator.
+// Authenticator is a WebAuthn platform authenticator. It shows nothing: the
+// caller asks the user and passes the PIN in. Only the TPM decides whether the
+// PIN is right.
 type Authenticator struct {
 	keys  Keys
 	store *store.Store
-	user  User
 }
 
 // New returns an authenticator.
-func New(keys Keys, s *store.Store, user User) *Authenticator {
-	return &Authenticator{keys, s, user}
+func New(keys Keys, s *store.Store) *Authenticator {
+	return &Authenticator{keys, s}
 }
 
 // MakeCredentialRequest asks for a new credential.
@@ -97,23 +72,8 @@ type MakeCredentialResponse struct {
 	PublicKey         *ecdsa.PublicKey
 }
 
-// verify runs a ceremony and insists that the PIN really was accepted, so that a
-// faulty User cannot lead to a response that claims verification.
-func (a *Authenticator) verify(ctx context.Context, p Prompt, use func(pin string) error) error {
-	accepted := false
-	err := a.user.Verify(ctx, p, func(pin string) error {
-		err := use(pin)
-		accepted = err == nil
-		return err
-	})
-	if err == nil && !accepted {
-		err = ErrNotVerified
-	}
-	return err
-}
-
-// MakeCredential creates a credential after verifying the user.
-func (a *Authenticator) MakeCredential(ctx context.Context, req MakeCredentialRequest) (*MakeCredentialResponse, error) {
+// MakeCredential creates a credential if the TPM accepts the PIN.
+func (a *Authenticator) MakeCredential(req MakeCredentialRequest, pin string) (*MakeCredentialResponse, error) {
 	if req.RPID == "" || len(req.UserID) == 0 || len(req.UserID) > 64 {
 		return nil, fmt.Errorf("%w: RP ID and a user ID of 1 to 64 bytes are required", ErrInvalidRequest)
 	}
@@ -122,8 +82,10 @@ func (a *Authenticator) MakeCredential(ctx context.Context, req MakeCredentialRe
 	}
 	rpIDHash := sha256.Sum256([]byte(req.RPID))
 
-	prompt := Prompt{Register, req.RPID, accountName(req.UserName, req.DisplayName)}
-	if err := a.verify(ctx, prompt, a.keys.CheckPIN); err != nil {
+	if pin == "" {
+		return nil, ErrNotVerified
+	}
+	if err := a.keys.CheckPIN(pin); err != nil {
 		return nil, err
 	}
 
@@ -170,12 +132,35 @@ func (a *Authenticator) MakeCredential(ctx context.Context, req MakeCredentialRe
 	return &MakeCredentialResponse{id, authData, attestation, pub}, nil
 }
 
-// GetAssertionRequest asks for a login. An empty allow list asks for any
-// resident credential of the site.
+// GetAssertionRequest asks for a login with one credential, as found by Find.
 type GetAssertionRequest struct {
 	RPID           string
 	ClientDataHash [32]byte
-	AllowList      [][]byte
+	CredentialID   []byte
+}
+
+// Account is a credential that can sign in to a site.
+type Account struct {
+	CredentialID []byte
+	Name         string // empty for credentials that are not resident
+}
+
+// Find lists the credentials that can sign in to a site. An empty allow list
+// means any resident credential of the site. It needs no PIN: the answer says
+// which accounts exist, which the user's own programs may know.
+func (a *Authenticator) Find(rpID string, allow [][]byte) ([]Account, error) {
+	if rpID == "" {
+		return nil, fmt.Errorf("%w: RP ID is required", ErrInvalidRequest)
+	}
+	found, err := a.find(rpID, sha256.Sum256([]byte(rpID)), allow)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Account, len(found))
+	for i, c := range found {
+		out[i] = Account{c.id, c.account}
+	}
+	return out, nil
 }
 
 // GetAssertionResponse is a login.
@@ -186,13 +171,16 @@ type GetAssertionResponse struct {
 	UserHandle   []byte // nil unless the credential is resident
 }
 
-// GetAssertion signs a login after verifying the user.
-func (a *Authenticator) GetAssertion(ctx context.Context, req GetAssertionRequest) (*GetAssertionResponse, error) {
-	if req.RPID == "" {
-		return nil, fmt.Errorf("%w: RP ID is required", ErrInvalidRequest)
+// GetAssertion signs a login if the TPM accepts the PIN.
+func (a *Authenticator) GetAssertion(req GetAssertionRequest, pin string) (*GetAssertionResponse, error) {
+	if req.RPID == "" || len(req.CredentialID) == 0 {
+		return nil, fmt.Errorf("%w: RP ID and credential ID are required", ErrInvalidRequest)
+	}
+	if pin == "" {
+		return nil, ErrNotVerified
 	}
 	rpIDHash := sha256.Sum256([]byte(req.RPID))
-	found, err := a.find(req.RPID, rpIDHash, req.AllowList)
+	found, err := a.find(req.RPID, rpIDHash, [][]byte{req.CredentialID})
 	if err != nil {
 		return nil, err
 	}
@@ -200,20 +188,6 @@ func (a *Authenticator) GetAssertion(ctx context.Context, req GetAssertionReques
 		return nil, ErrNoCredentials
 	}
 	choice := found[0]
-	if len(found) > 1 {
-		names := make([]string, len(found))
-		for i, c := range found {
-			names[i] = c.account
-		}
-		i, err := a.user.Choose(ctx, req.RPID, names)
-		if err != nil {
-			return nil, err
-		}
-		if i < 0 || i >= len(found) {
-			return nil, ErrNotVerified
-		}
-		choice = found[i]
-	}
 
 	counter, err := a.store.NextCounter(choice.id)
 	if err != nil {
@@ -224,13 +198,7 @@ func (a *Authenticator) GetAssertion(ctx context.Context, req GetAssertionReques
 	authData := encodeAuthData(rpIDHash, flagUP|flagUV, counter, nil)
 	digest := signedDigest(authData, req.ClientDataHash)
 
-	var signature []byte
-	prompt := Prompt{Login, req.RPID, choice.account}
-	err = a.verify(ctx, prompt, func(pin string) error {
-		var err error
-		signature, err = a.keys.Sign(pin, choice.key, rpIDHash, digest)
-		return err
-	})
+	signature, err := a.keys.Sign(pin, choice.key, rpIDHash, digest)
 	if err != nil {
 		return nil, err
 	}

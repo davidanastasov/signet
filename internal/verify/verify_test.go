@@ -1,7 +1,6 @@
 package verify_test
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,7 +11,6 @@ import (
 	"github.com/davidanastasov/tpm-passkey/internal/tpm"
 	"github.com/davidanastasov/tpm-passkey/internal/tpmtest"
 	"github.com/davidanastasov/tpm-passkey/internal/verify"
-	"github.com/davidanastasov/tpm-passkey/internal/webauthn"
 )
 
 const pin = "correct-horse%1"
@@ -44,17 +42,6 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	return f
-}
-
-// fakePinentry answers each GETPIN with the next line of answers.
-func fakePinentry(t *testing.T, answers ...string) (verify.Pinentry, func() string) {
-	t.Helper()
-	dir := t.TempDir()
-	p, log := tpmtest.FakePinentry(t, dir, answers...)
-	return verify.Pinentry{Program: p}, func() string {
-		b, _ := os.ReadFile(log)
-		return string(b)
-	}
 }
 
 func TestPINRules(t *testing.T) {
@@ -136,98 +123,84 @@ func TestNoSecretOnDisk(t *testing.T) {
 	}
 }
 
-func TestVerifyRetriesAndShowsSite(t *testing.T) {
+func TestUserLimit(t *testing.T) {
 	f := newFixture(t)
-	dialogs, log := fakePinentry(t, "", "wrong-pin", pin)
-	u := &verify.User{Dialogs: dialogs, Vault: f.vault}
-
-	p := webauthn.Prompt{Operation: webauthn.Login, RPID: "shop.example", Account: "eve\nSign in to bank.example\u202e"}
-	if err := u.Verify(context.Background(), p, f.vault.CheckPIN); err != nil {
-		t.Fatal(err)
-	}
-	if l, _ := f.vault.Lockout(); l.Failed != 1 {
-		t.Errorf("empty PIN used up a TPM attempt: %+v", l)
-	}
-	got := log()
-	if !strings.Contains(got, "SETDESC Sign in to%0Ashop.example%0AAccount: eveSign in to bank.example\n") {
-		t.Errorf("dialog text is not as expected:\n%s", got)
-	}
-	if !strings.Contains(got, "2 attempts left") {
-		t.Errorf("remaining attempts not shown:\n%s", got)
-	}
-}
-
-func TestVerifyGivesUp(t *testing.T) {
-	f := newFixture(t)
-	u := &verify.User{Vault: f.vault}
-
-	u.Dialogs, _ = fakePinentry(t, "CANCEL")
-	err := u.Verify(context.Background(), webauthn.Prompt{RPID: "x"}, f.vault.CheckPIN)
-	if !errors.Is(err, verify.ErrCancelled) {
-		t.Errorf("want ErrCancelled, got %v", err)
-	}
-
-	calls := 0
-	u.Dialogs, _ = fakePinentry(t, "a", "b", "c", "d")
-	err = u.Verify(context.Background(), webauthn.Prompt{RPID: "x"}, func(string) error {
-		calls++
-		return tpm.ErrWrongPIN
-	})
-	if !errors.Is(err, tpm.ErrWrongPIN) || calls != 3 {
-		t.Errorf("got %v after %d calls", err, calls)
-	}
-}
-
-func TestVerifyNeedsPIN(t *testing.T) {
-	sw := tpmtest.Start(t)
-	f := &fixture{sw: sw, dir: t.TempDir()}
-	f.reopen(t)
-	u := &verify.User{Vault: f.vault}
-	err := u.Verify(context.Background(), webauthn.Prompt{RPID: "x"}, f.vault.CheckPIN)
-	if !errors.Is(err, verify.ErrNoPIN) {
-		t.Fatalf("want ErrNoPIN, got %v", err)
-	}
-}
-
-func TestChoose(t *testing.T) {
-	u := &verify.User{}
-	u.Dialogs, _ = fakePinentry(t, "NOTOK", "OK")
-	i, err := u.Choose(context.Background(), "x", []string{"a", "b", "c"})
-	if err != nil || i != 1 {
-		t.Fatalf("got %d, %v", i, err)
-	}
-	u.Dialogs, _ = fakePinentry(t, "CANCEL")
-	if _, err := u.Choose(context.Background(), "x", []string{"a", "b"}); !errors.Is(err, verify.ErrCancelled) {
-		t.Fatalf("want ErrCancelled, got %v", err)
-	}
-}
-
-// A pinentry that is installed but cannot start, as pinentry-gnome3 without its
-// libraries, must be passed over.
-func TestFindPinentrySkipsBroken(t *testing.T) {
-	dir := t.TempDir()
-	broken := "#!/bin/sh\necho 'libgcr-base-3.so.1: cannot open shared object file' >&2\nexit 127\n"
-	if err := os.WriteFile(filepath.Join(dir, "pinentry-gnome3"), []byte(broken), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("TPM_PASSKEY_PINENTRY", "")
-	t.Setenv("XDG_CURRENT_DESKTOP", "KDE")
-	t.Setenv("PATH", dir)
-	_, err := verify.FindPinentry()
-	if err == nil || !strings.Contains(err.Error(), "libgcr-base-3.so.1") {
-		t.Fatalf("broken pinentry: %v", err)
-	}
-
-	program, _ := tpmtest.FakePinentry(t, dir)
-	t.Setenv("PATH", dir+":/usr/bin")
-	if err := os.Rename(program, filepath.Join(dir, "pinentry-qt")); err != nil {
-		t.Fatal(err)
-	}
-	for _, desktop := range []string{"KDE", "GNOME"} {
-		t.Setenv("XDG_CURRENT_DESKTOP", desktop)
-		p, err := verify.FindPinentry()
-		if err != nil || p.Program != filepath.Join(dir, "pinentry-qt") {
-			t.Fatalf("%s: %v, %v", desktop, p, err)
+	f.sw.SetMaxTries(t, 32) // as on many hardware TPMs, so the user's limit comes first
+	for i := range verify.MaxFailures - 1 {
+		if err := f.vault.CheckPIN("wrong-pin"); !errors.Is(err, tpm.ErrWrongPIN) {
+			t.Fatalf("guess %d: %v", i, err)
 		}
+	}
+	// A right PIN resets the count.
+	if err := f.vault.CheckPIN(pin); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := f.vault.TriesLeft(); left != verify.MaxFailures {
+		t.Fatalf("%d tries left after a right PIN", left)
+	}
+	for range verify.MaxFailures {
+		_ = f.vault.CheckPIN("wrong-pin")
+	}
+	before, _ := f.vault.Lockout()
+	for _, use := range []func() error{
+		func() error { return f.vault.CheckPIN(pin) },
+		func() error { _, err := f.vault.Sign(pin, tpm.Wrapped{}, [32]byte{}, [32]byte{}); return err },
+		func() error { return f.vault.ChangePIN(pin, "another-pin") },
+	} {
+		if err := use(); !errors.Is(err, verify.ErrBlocked) {
+			t.Fatalf("want ErrBlocked, got %v", err)
+		}
+	}
+	if after, _ := f.vault.Lockout(); after.Failed != before.Failed {
+		t.Error("a blocked user still reached the TPM")
+	}
+	f.reopen(t) // the count is on disk
+	if blocked, _ := f.vault.Blocked(); !blocked {
+		t.Fatal("block did not survive a restart")
+	}
+	if err := f.vault.Unblock(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.vault.CheckPIN(pin); err != nil {
+		t.Fatalf("after unblock: %v", err)
+	}
+}
+
+// Users share the TPM, not their PINs: each has their own PIN object, and their
+// keys answer only to it.
+func TestUsersAreSeparate(t *testing.T) {
+	sw := tpmtest.Start(t)
+	dev, err := tpm.New(sw.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	vaults := map[uint32]*verify.Vault{}
+	for uid, p := range map[uint32]string{1000: "alice-pin", 1001: "bob-pin1"} {
+		st, err := store.ForUser(root, uid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vaults[uid] = verify.NewVault(dev, st)
+		if err := vaults[uid].SetPIN(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rp := [32]byte{1}
+	key, _, err := vaults[1000].NewKey(rp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vaults[1000].Sign("alice-pin", *key, rp, rp); err != nil {
+		t.Fatal(err)
+	}
+	// Bob has Alice's key file, and even her PIN, but not her PIN object.
+	for _, p := range []string{"bob-pin1", "alice-pin"} {
+		if _, err := vaults[1001].Sign(p, *key, rp, rp); err == nil {
+			t.Fatalf("Bob signed with Alice's key using %q", p)
+		}
+	}
+	if vaults[1001].Owns(*key, rp) {
+		t.Error("Bob's vault claims Alice's key")
 	}
 }

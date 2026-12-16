@@ -1,4 +1,5 @@
-// Command tpm-passkeyd is the D-Bus service.
+// Command tpm-passkeyd is the D-Bus service. It runs as its own system user on
+// the system bus, started by D-Bus when needed, and exits when idle.
 package main
 
 import (
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
@@ -15,69 +17,57 @@ import (
 	"github.com/davidanastasov/tpm-passkey/internal/dbusapi"
 	"github.com/davidanastasov/tpm-passkey/internal/store"
 	"github.com/davidanastasov/tpm-passkey/internal/tpm"
-	"github.com/davidanastasov/tpm-passkey/internal/verify"
-	"github.com/davidanastasov/tpm-passkey/internal/webauthn"
 )
 
-type list []string
-
-func (l *list) String() string     { return fmt.Sprint(*l) }
-func (l *list) Set(s string) error { *l = append(*l, s); return nil }
-
 func main() {
-	var allow list
-	flag.Var(&allow, "allow", "executable that may call the service (repeatable)")
-	insecure := flag.Bool("insecure-callers", false, "also accept -allow paths that are not root-owned (development)")
+	idle := flag.Duration("idle", time.Minute, "exit after this long without calls (0: never)")
 	flag.Parse()
-	if err := run(allow, *insecure); err != nil {
+	if err := run(*idle); err != nil {
 		fmt.Fprintln(os.Stderr, "tpm-passkeyd:", err)
 		os.Exit(1)
 	}
 }
 
-func run(allow []string, insecure bool) error {
+func run(idle time.Duration) error {
 	// PINs pass through this process: no core dumps, and no ptrace or memory
 	// access by other processes of the same user.
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 		return fmt.Errorf("protect process memory: %w", err)
 	}
-	callers, err := dbusapi.NewCallers(allow, insecure)
-	if err != nil {
-		return err
-	}
 	dev, err := tpm.New(os.Getenv("TPM_PATH"))
 	if err != nil {
 		return err
 	}
-	dir, err := store.DefaultDir()
+	root, err := store.Root()
 	if err != nil {
 		return err
 	}
-	st, err := store.Open(dir)
-	if err != nil {
+	if err := os.MkdirAll(root, 0o700); err != nil {
 		return err
 	}
-	dialogs, err := verify.FindPinentry()
-	if err != nil {
-		return err
-	}
-	conn, err := dbus.ConnectSessionBus()
+	// The system bus, or the one DBUS_SYSTEM_BUS_ADDRESS names (tests).
+	conn, err := dbus.ConnectSystemBus()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Close() }()
 
-	vault := verify.NewVault(dev, st)
-	auth := webauthn.New(vault, st, &verify.User{Dialogs: dialogs, Vault: vault})
-	if _, err := dbusapi.Serve(conn, callers, auth, st, vault); err != nil {
+	svc := dbusapi.New(dev, root)
+	if err := svc.Serve(conn); err != nil {
 		return err
 	}
-	slog.Info("ready", "name", dbusapi.Name, "state", dir, "tpm", dev.Path(), "callers", allow)
+	slog.Info("ready", "name", dbusapi.Name, "state", root, "tpm", dev.Path(), "idle", idle)
 
+	done := make(chan struct{})
+	if idle > 0 {
+		go func() { svc.WaitIdle(conn, idle); close(done) }()
+	}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	select {
 	case <-stop:
+	case <-done:
+		slog.Info("idle, exiting")
 	case <-conn.Context().Done():
 		return fmt.Errorf("lost the bus connection")
 	}

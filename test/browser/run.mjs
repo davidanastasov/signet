@@ -22,7 +22,8 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   answers(pin);
   await check("passwordless login", "login()", { ok: true, uv: true, count: 1 });
   answers("wrong-pin", pin);
-  await check("login after one wrong PIN", "login()", { ok: true, uv: true, count: 2 });
+  // The refused attempt used a counter value too: it is chosen before the TPM signs.
+  await check("login after one wrong PIN", "login()", { ok: true, uv: true, count: 3 });
   answers(pin);
   const again = await attempt("register()");
   assert.equal(again.exception, "InvalidStateError");
@@ -44,6 +45,7 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   console.log(`${name}: ok: forged origin refused`);
 
   answers("HANG");
+  const logged = daemon.log.length;
   const aborted = await attempt(`new Promise((resolve, reject) => {
     const c = new AbortController();
     setTimeout(() => c.abort(), 1500);
@@ -53,9 +55,7 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   assert.ok(existsSync(join(home, "hanging")), "the dialog was not open");
   const pid = readFileSync(join(home, "hanging"), "utf8").trim();
   await until("the dialog to close", () => !existsSync(`/proc/${pid}`));
-  // The daemon serves one request at a time; a new one before it has finished
-  // cancelling would be answered "busy".
-  await until("the daemon to finish the cancelled request", () => /failed method=GetAssertion error=.*cancel/.test(daemon.log));
+  assert.doesNotMatch(daemon.log.slice(logged), /method=GetAssertion/, "an aborted login reached the service");
   console.log(`${name}: ok: abort closes the dialog`);
   answers(pin);
   await check("login after abort", "login()", { ok: true, uv: true, count: 4 });

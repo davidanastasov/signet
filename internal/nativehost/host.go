@@ -1,6 +1,6 @@
 // Package nativehost is the browser side of the service: it takes WebAuthn
 // requests from the extension, does the client part of WebAuthn (origin check
-// and client data), and calls the D-Bus service.
+// and client data), asks the user, and calls the D-Bus service.
 package nativehost
 
 import (
@@ -18,6 +18,7 @@ import (
 	"github.com/godbus/dbus/v5"
 
 	"github.com/davidanastasov/tpm-passkey/internal/dbusapi"
+	"github.com/davidanastasov/tpm-passkey/internal/prompt"
 )
 
 // maxMessage bounds what we read from the extension.
@@ -128,13 +129,16 @@ type assertion struct {
 
 // Host answers requests.
 type Host struct {
-	// Connect opens the session bus. It is only called for valid requests.
+	// Connect opens the system bus. It is only called for valid requests.
 	Connect func() (*dbus.Conn, error)
+	// Dialogs finds the PIN dialog program. It is only called when a dialog is
+	// needed.
+	Dialogs func() (prompt.Pinentry, error)
 }
 
 // Serve answers one request. The extension starts one host per request, so that
-// closing the pipe cancels the request: the host exits, its bus connection goes
-// away, and the service closes the dialog.
+// closing the pipe cancels the request: the context ends, which closes the
+// dialog, and the host exits.
 func (h *Host) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	msg, err := readMessage(in)
 	if err != nil {
@@ -173,8 +177,13 @@ func (h *Host) handle(ctx context.Context, req Request) (any, error) {
 }
 
 func (h *Host) info(ctx context.Context) (any, error) {
-	info, err := h.call(ctx, "GetInfo")
+	c, err := h.client()
 	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = c.Close() }()
+	var info map[string]dbus.Variant
+	if err := c.Call(ctx, "GetInfo", &info); err != nil {
 		return nil, err
 	}
 	return map[string]any{"pinSet": info["pinSet"].Value()}, nil
@@ -205,7 +214,26 @@ func (h *Host) create(ctx context.Context, req Request) (any, error) {
 	clientData := encodeClientData("webauthn.create", opt.Challenge, req.Origin)
 	hash := sha256.Sum256(clientData)
 
-	out, err := h.call(ctx, "MakeCredential", map[string]any{
+	c, err := h.client()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = c.Close() }()
+	var info map[string]dbus.Variant
+	if err := c.Call(ctx, "GetInfo", &info); err != nil {
+		return nil, err
+	}
+	if info["pinSet"].Value() != true {
+		return nil, errNoPIN
+	}
+	if info["blocked"].Value() == true {
+		return nil, errBlocked
+	}
+	dialogs, err := h.dialogs()
+	if err != nil {
+		return nil, err
+	}
+	request := map[string]any{
 		"rpId":            rpID,
 		"rpName":          opt.RP.Name,
 		"clientDataHash":  hash[:],
@@ -215,13 +243,22 @@ func (h *Host) create(ctx context.Context, req Request) (any, error) {
 		"residentKey":     resident,
 		"algorithms":      algs,
 		"excludeList":     ids(opt.Exclude),
+	}
+	account := opt.User.Name
+	if account == "" {
+		account = opt.User.DisplayName
+	}
+	var out map[string]dbus.Variant
+	ceremony := prompt.Ceremony{Register: true, RPID: rpID, Account: account}
+	err = prompt.Verify(ctx, dialogs, ceremony, func(pin string) error {
+		return wrongPIN(ctx, c, c.CallWithPINs(ctx, "MakeCredential", &out, []any{request}, pin))
 	})
 	if err != nil {
 		return nil, err
 	}
 	f := fields{in: out}
 	id := f.bytes("credentialId")
-	c := credential{
+	cred := credential{
 		ID: id, RawID: id, Type: "public-key", Attachment: "platform",
 		Response: registration{
 			ClientData:  clientData,
@@ -234,9 +271,9 @@ func (h *Host) create(ctx context.Context, req Request) (any, error) {
 		Extensions: map[string]any{},
 	}
 	if opt.Extensions.CredProps {
-		c.Extensions["credProps"] = map[string]any{"rk": resident}
+		cred.Extensions["credProps"] = map[string]any{"rk": resident}
 	}
-	return c, f.err
+	return cred, f.err
 }
 
 func (h *Host) get(ctx context.Context, req Request) (any, error) {
@@ -254,15 +291,46 @@ func (h *Host) get(ctx context.Context, req Request) (any, error) {
 	allow := ids(opt.Allow)
 	if len(opt.Allow) > 0 && len(allow) == 0 {
 		// Only unknown credential types. An empty list would mean "any".
-		return nil, dbus.Error{Name: dbusapi.Name + ".Error.NoCredentials"}
+		return nil, errNoCredentials
 	}
 	clientData := encodeClientData("webauthn.get", opt.Challenge, req.Origin)
 	hash := sha256.Sum256(clientData)
 
-	out, err := h.call(ctx, "GetAssertion", map[string]any{
+	c, err := h.client()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = c.Close() }()
+	var found []map[string]dbus.Variant
+	if err := c.Call(ctx, "FindCredentials", &found, rpID, allow); err != nil {
+		return nil, err
+	}
+	if len(found) == 0 {
+		return nil, errNoCredentials
+	}
+	dialogs, err := h.dialogs()
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, len(found))
+	for i, f := range found {
+		names[i], _ = f["account"].Value().(string)
+	}
+	choice := 0
+	if len(found) > 1 {
+		if choice, err = prompt.Choose(ctx, dialogs, rpID, names); err != nil {
+			return nil, err
+		}
+	}
+	request := map[string]any{
 		"rpId":           rpID,
 		"clientDataHash": hash[:],
-		"allowList":      allow,
+		"credentialId":   found[choice]["credentialId"].Value(),
+	}
+	var out map[string]dbus.Variant
+	ceremony := prompt.Ceremony{RPID: rpID, Account: names[choice]}
+	err = prompt.Verify(ctx, dialogs, ceremony, func(pin string) error {
+		return wrongPIN(ctx, c, c.CallWithPINs(ctx, "GetAssertion", &out, []any{request}, pin))
 	})
 	if err != nil {
 		return nil, err
@@ -305,19 +373,50 @@ func encodeClientData(typ string, challenge []byte, origin string) []byte {
 		quote(typ), quote(base64.RawURLEncoding.EncodeToString(challenge)), quote(origin))
 }
 
-func (h *Host) call(ctx context.Context, method string, args ...any) (map[string]dbus.Variant, error) {
+func (h *Host) client() (*dbusapi.Client, error) {
 	conn, err := h.Connect()
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errUnavailable, err)
 	}
-	defer func() { _ = conn.Close() }()
-	var out map[string]dbus.Variant
-	err = conn.Object(dbusapi.Name, dbusapi.Path).
-		CallWithContext(ctx, dbusapi.Interface+"."+method, 0, args...).Store(&out)
-	return out, err
+	return dbusapi.NewClient(conn), nil
 }
 
-var errUnavailable = errors.New("service not available")
+func (h *Host) dialogs() (prompt.Pinentry, error) {
+	find := h.Dialogs
+	if find == nil {
+		find = prompt.FindPinentry
+	}
+	p, err := find()
+	if err != nil {
+		return p, fmt.Errorf("%w: %w", errUnavailable, err)
+	}
+	return p, nil
+}
+
+// wrongPIN turns the service's answer to a wrong PIN into one the dialog
+// understands, with the attempts left.
+func wrongPIN(ctx context.Context, c *dbusapi.Client, err error) error {
+	if dbusapi.ErrorName(err) != "PinInvalid" {
+		return err
+	}
+	var info map[string]dbus.Variant
+	left := -1
+	if c.Call(ctx, "GetInfo", &info) == nil {
+		if n, ok := info["triesLeft"].Value().(uint32); ok {
+			left = int(n)
+		}
+	}
+	return prompt.WrongPIN{Left: left}
+}
+
+// Reasons to hand a request back to the browser's own WebAuthn, where another
+// authenticator, such as a security key, may still be able to help.
+var (
+	errUnavailable   = errors.New("service not available")
+	errNoPIN         = errors.New("no PIN is set")
+	errBlocked       = errors.New("blocked after too many wrong PINs")
+	errNoCredentials = errors.New("no passkey for this site here")
+)
 
 // toError decides what the page sees. WebAuthn wants most failures to look the
 // same, as NotAllowedError, so that they tell a site nothing.
@@ -328,7 +427,9 @@ func toError(err error) *Error {
 		return &Error{Name: "TypeError", Message: err.Error()}
 	case errors.Is(err, errSecurity):
 		return &Error{Name: "SecurityError", Message: err.Error()}
-	case errors.Is(err, errUnavailable):
+	// Cancelling is how the user says "use something else".
+	case errors.Is(err, errUnavailable), errors.Is(err, errNoPIN), errors.Is(err, errBlocked),
+		errors.Is(err, errNoCredentials), errors.Is(err, prompt.ErrCancelled), errors.Is(err, context.Canceled):
 		return &Error{Name: "NotAllowedError", Message: generic, Fallback: true}
 	}
 	var de dbus.Error
@@ -336,15 +437,13 @@ func toError(err error) *Error {
 		return &Error{Name: "NotAllowedError", Message: generic}
 	}
 	name, ours := strings.CutPrefix(de.Name, dbusapi.Name+".Error.")
-	if !ours { // not running, or we are not an allowed caller
+	if !ours { // not running, or not installed
 		return &Error{Name: "NotAllowedError", Message: generic, Fallback: true}
 	}
 	switch name {
 	case "CredentialExcluded":
 		return &Error{Name: "InvalidStateError", Message: "A passkey for this account already exists on this device."}
-	// Another authenticator, such as a security key, may still be able to.
-	// Cancelling is how the user says so.
-	case "NoCredentials", "NotSupported", "PinNotSet", "Cancelled", "Busy":
+	case "NoCredentials", "NotSupported", "PinNotSet", "Blocked", "PinBlocked":
 		return &Error{Name: "NotAllowedError", Message: generic, Fallback: true}
 	}
 	return &Error{Name: "NotAllowedError", Message: generic}

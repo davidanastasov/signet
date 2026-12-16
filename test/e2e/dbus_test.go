@@ -3,6 +3,7 @@ package e2e
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha256"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,20 +21,21 @@ import (
 	"github.com/godbus/dbus/v5"
 
 	"github.com/davidanastasov/tpm-passkey/internal/dbusapi"
-	"github.com/davidanastasov/tpm-passkey/internal/store"
-	"github.com/davidanastasov/tpm-passkey/internal/tpm"
 	"github.com/davidanastasov/tpm-passkey/internal/tpmtest"
 	"github.com/davidanastasov/tpm-passkey/internal/verify"
 )
 
-// deployment is the real daemon on a private bus.
+// deployment is the real daemon on a private bus standing in for the system bus.
 type deployment struct {
-	bus   string // address
-	dir   string // pinentry lives here
-	state string
+	bus    string // address
+	state  string
+	sw     *tpmtest.SWTPM
+	daemon *exec.Cmd
+	log    *bytes.Buffer
+	client *dbusapi.Client
 }
 
-// startBus runs a private dbus-daemon, so the session bus is never involved.
+// startBus runs a private dbus-daemon, so no real bus is ever involved.
 func startBus(t *testing.T) string {
 	t.Helper()
 	cmd := exec.Command("dbus-daemon", "--config-file=../bus.conf", "--nofork", "--print-address")
@@ -60,55 +63,46 @@ func build(t *testing.T, pkg string) string {
 	return bin
 }
 
-// deploy starts the daemon with a PIN set. Each dialog gets the next answer.
-func deploy(t *testing.T, allow []string, answers ...string) *deployment {
-	t.Helper()
-	d := &deployment{bus: startBus(t), dir: t.TempDir(), state: t.TempDir()}
-	sw := tpmtest.Start(t)
-	dev, err := tpm.New(sw.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	st, err := store.Open(d.state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := verify.NewVault(dev, st).SetPIN(pin); err != nil {
-		t.Fatal(err)
-	}
-	program, _ := tpmtest.FakePinentry(t, d.dir, answers...)
+// env is what programs need to find the test bus and TPM instead of the real ones.
+func (d *deployment) env(extra ...string) []string {
+	return append(os.Environ(), append([]string{
+		"DBUS_SYSTEM_BUS_ADDRESS=" + d.bus, "TPM_PATH=" + d.sw.Path, "TPM_PASSKEY_STATE=" + d.state,
+	}, extra...)...)
+}
 
-	args := []string{"-insecure-callers"}
-	for _, a := range allow {
-		args = append(args, "-allow", a)
+// deploy starts the daemon and sets the caller's PIN.
+func deploy(t *testing.T, args ...string) *deployment {
+	t.Helper()
+	d := &deployment{bus: startBus(t), state: t.TempDir(), sw: tpmtest.Start(t), log: &bytes.Buffer{}}
+	if len(args) == 0 {
+		args = []string{"-idle", "0"}
 	}
-	cmd := exec.Command(build(t, "../../cmd/tpm-passkeyd"), args...)
-	cmd.Env = append(os.Environ(),
-		"DBUS_SESSION_BUS_ADDRESS="+d.bus, "TPM_PATH="+sw.Path,
-		"TPM_PASSKEY_STATE="+d.state, "TPM_PASSKEY_PINENTRY="+program)
-	var log bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &log, &log
-	if err := cmd.Start(); err != nil {
+	d.daemon = exec.Command(build(t, "../../cmd/tpm-passkeyd"), args...)
+	d.daemon.Env = d.env()
+	d.daemon.Stdout, d.daemon.Stderr = d.log, d.log
+	if err := d.daemon.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		_ = d.daemon.Process.Kill()
+		_ = d.daemon.Wait()
 		if t.Failed() {
-			t.Logf("daemon log:\n%s", log.String())
+			t.Logf("daemon log:\n%s", d.log.String())
 		}
 	})
-	conn := d.connect(t)
-	for range 300 {
-		var owned bool
-		_ = conn.BusObject().Call("org.freedesktop.DBus.NameHasOwner", 0, dbusapi.Name).Store(&owned)
-		if owned {
-			return d
-		}
-		time.Sleep(10 * time.Millisecond)
+	d.client = dbusapi.NewClient(d.connect(t))
+	waitFor(t, "daemon", func() bool { return d.owned(t) })
+	if err := d.client.CallWithPINs(context.Background(), "SetPIN", nil, nil, pin); err != nil {
+		t.Fatal(err)
 	}
-	t.Fatal("daemon did not start")
-	return nil
+	return d
+}
+
+func (d *deployment) owned(t *testing.T) bool {
+	conn := d.connect(t)
+	var owned bool
+	_ = conn.BusObject().Call("org.freedesktop.DBus.NameHasOwner", 0, dbusapi.Name).Store(&owned)
+	return owned
 }
 
 func (d *deployment) connect(t *testing.T) *dbus.Conn {
@@ -121,21 +115,9 @@ func (d *deployment) connect(t *testing.T) *dbus.Conn {
 	return conn
 }
 
-func call(conn *dbus.Conn, method string, request, response any) error {
-	obj := conn.Object(dbusapi.Name, dbusapi.Path)
-	if request == nil {
-		return obj.Call(dbusapi.Interface+"."+method, 0).Store(response)
-	}
-	return obj.Call(dbusapi.Interface+"."+method, 0, request).Store(response)
-}
-
-func self(t *testing.T) string {
-	t.Helper()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return exe
+// call calls a method; pins become pipes after the other arguments.
+func (d *deployment) call(method string, out any, args []any, pins ...string) error {
+	return d.client.CallWithPINs(context.Background(), method, out, args, pins...)
 }
 
 func makeRequest() map[string]any {
@@ -155,25 +137,28 @@ func wantError(t *testing.T, err error, name string) {
 }
 
 func TestDBusRoundTrip(t *testing.T) {
-	d := deploy(t, []string{self(t)}, pin, pin, pin)
-	conn := d.connect(t)
-
+	d := deploy(t)
 	var info map[string]dbus.Variant
-	if err := call(conn, "GetInfo", nil, &info); err != nil || info["pinSet"].Value() != true {
+	if err := d.call("GetInfo", &info, nil); err != nil || info["pinSet"].Value() != true || info["blocked"].Value() != false {
 		t.Fatalf("GetInfo: %v, %v", info, err)
 	}
 	var made map[string]dbus.Variant
-	if err := call(conn, "MakeCredential", makeRequest(), &made); err != nil {
+	if err := d.call("MakeCredential", &made, []any{makeRequest()}, pin); err != nil {
 		t.Fatal(err)
 	}
+	id := made["credentialId"].Value().([]byte)
 	hash := sha256.Sum256([]byte("client data"))
-	for _, allow := range [][][]byte{nil, {made["credentialId"].Value().([]byte)}} {
-		req := map[string]any{"rpId": rpID, "clientDataHash": hash[:]}
-		if allow != nil {
-			req["allowList"] = allow
+	for _, allow := range [][][]byte{{}, {id}} {
+		var found []map[string]dbus.Variant
+		if err := d.call("FindCredentials", &found, []any{rpID, allow}); err != nil || len(found) != 1 {
+			t.Fatalf("FindCredentials: %v, %v", found, err)
 		}
+		if found[0]["account"].Value() != "alice" {
+			t.Fatalf("account = %v", found[0]["account"])
+		}
+		req := map[string]any{"rpId": rpID, "clientDataHash": hash[:], "credentialId": found[0]["credentialId"].Value()}
 		var got map[string]dbus.Variant
-		if err := call(conn, "GetAssertion", req, &got); err != nil {
+		if err := d.call("GetAssertion", &got, []any{req}, pin); err != nil {
 			t.Fatal(err)
 		}
 		if string(got["userHandle"].Value().([]byte)) != "user-1" {
@@ -182,11 +167,16 @@ func TestDBusRoundTrip(t *testing.T) {
 		checkSignature(t, made["authData"].Value().([]byte), got, hash)
 	}
 	var list []map[string]dbus.Variant
-	if err := call(conn, "ListCredentials", nil, &list); err != nil || len(list) != 1 {
+	if err := d.call("ListCredentials", &list, nil); err != nil || len(list) != 1 {
 		t.Fatalf("ListCredentials: %v, %v", list, err)
 	}
-	if err := call(conn, "GetAssertion", map[string]any{"rpId": "other.example", "clientDataHash": hash[:]}, &info); err == nil {
-		t.Fatal("login to an unknown site succeeded")
+	var none []map[string]dbus.Variant
+	if err := d.call("FindCredentials", &none, []any{"other.example", [][]byte{}}); err != nil || len(none) != 0 {
+		t.Fatalf("found %v for an unknown site: %v", none, err)
+	}
+	// The state is in the caller's own folder.
+	if _, err := os.Stat(filepath.Join(d.state, strconv.Itoa(os.Getuid()), "state.json")); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -211,63 +201,148 @@ func checkSignature(t *testing.T, regData []byte, got map[string]dbus.Variant, h
 	}
 }
 
-func TestDBusRejectsOtherCallers(t *testing.T) {
-	d := deploy(t, []string{"/usr/bin/busctl"}, pin)
-	conn := d.connect(t) // this test binary is not on the list
-	var out any
-	var m map[string]dbus.Variant
-	for method, req := range map[string]any{
-		"GetInfo": nil, "ListCredentials": nil,
-		"MakeCredential": makeRequest(),
-		"GetAssertion":   map[string]any{"rpId": rpID, "clientDataHash": make([]byte, 32)},
-	} {
-		out = &m
-		if method == "ListCredentials" {
-			out = &[]map[string]dbus.Variant{}
-		}
-		wantError(t, call(conn, method, req, out), "AccessDenied")
-	}
-	if log, err := os.ReadFile(filepath.Join(d.dir, "pinentry.log")); err == nil {
-		t.Fatalf("a rejected caller caused a dialog:\n%s", log)
-	}
-}
-
 func TestDBusErrors(t *testing.T) {
-	d := deploy(t, []string{self(t)}, "CANCEL", "bad-pin-1", "CANCEL")
-	conn := d.connect(t)
+	d := deploy(t)
 	var out map[string]dbus.Variant
-	wantError(t, call(conn, "MakeCredential", makeRequest(), &out), "Cancelled")
-	wantError(t, call(conn, "MakeCredential", makeRequest(), &out), "Cancelled")
-	wantError(t, call(conn, "GetAssertion", map[string]any{"rpId": rpID, "clientDataHash": make([]byte, 32)}, &out), "NoCredentials")
-	wantError(t, call(conn, "GetAssertion", map[string]any{"rpId": rpID, "clientDataHash": []byte("short")}, &out), "InvalidRequest")
-	wantError(t, call(conn, "GetAssertion", map[string]any{"rpId": 7, "clientDataHash": make([]byte, 32)}, &out), "InvalidRequest")
-	bad := makeRequest()
-	bad["algorithms"] = []int64{-257}
-	wantError(t, call(conn, "MakeCredential", bad, &out), "NotSupported")
-}
-
-func TestDBusOneAtATimeAndCancelOnDisconnect(t *testing.T) {
-	d := deploy(t, []string{self(t)})
-	// A dialog that stays open until killed, with a child that holds its output.
-	hang := "#!/bin/sh\necho OK\nwhile read -r l; do case $l in GETPIN) touch " + d.dir + "/open; sleep 60 & wait;; *) echo OK;; esac; done\n"
-	if err := os.WriteFile(filepath.Join(d.dir, "pinentry"), []byte(hang), 0o700); err != nil {
+	wantError(t, d.call("MakeCredential", &out, []any{makeRequest()}, "bad-pin-1"), "PinInvalid")
+	var made map[string]dbus.Variant
+	if err := d.call("MakeCredential", &made, []any{makeRequest()}, pin); err != nil {
 		t.Fatal(err)
 	}
-	first, err := dbus.Connect(d.bus)
+	hash := make([]byte, 32)
+	wantError(t, d.call("GetAssertion", &out, []any{map[string]any{"rpId": rpID, "clientDataHash": hash, "credentialId": []byte{9}}}, pin), "NoCredentials")
+	wantError(t, d.call("GetAssertion", &out, []any{map[string]any{"rpId": rpID, "clientDataHash": []byte("short"), "credentialId": []byte{9}}}, pin), "InvalidRequest")
+	wantError(t, d.call("GetAssertion", &out, []any{map[string]any{"rpId": 7, "clientDataHash": hash}}, pin), "InvalidRequest")
+	bad := makeRequest()
+	bad["algorithms"] = []int64{-257}
+	wantError(t, d.call("MakeCredential", &out, []any{bad}, pin), "NotSupported")
+	wantError(t, d.call("SetPIN", nil, nil, "another-pin"), "PinExists")
+	wantError(t, d.call("ChangePIN", nil, nil, pin, "12345"), "PinPolicy")
+
+	// The PIN must come as a pipe of 1 to 63 bytes.
+	for _, p := range []string{"", strings.Repeat("x", 64)} {
+		wantError(t, d.call("MakeCredential", &out, []any{makeRequest()}, p), "InvalidRequest")
+	}
+	file, err := os.Open("/etc/hostname")
 	if err != nil {
 		t.Fatal(err)
 	}
-	obj := first.Object(dbusapi.Name, dbusapi.Path)
-	obj.Go(dbusapi.Interface+".MakeCredential", 0, nil, makeRequest())
-	waitFor(t, "dialog", func() bool { _, err := os.Stat(d.dir + "/open"); return err == nil })
+	defer func() { _ = file.Close() }()
+	wantError(t, d.client.Call(context.Background(), "MakeCredential", &out, makeRequest(), dbusapi.FD(file)), "InvalidRequest")
+	// A pipe that is never closed costs the service one second, not more.
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close(); _ = w.Close() }()
+	start := time.Now()
+	wantError(t, d.client.Call(context.Background(), "MakeCredential", &out, makeRequest(), dbusapi.FD(r)), "InvalidRequest")
+	if time.Since(start) > 3*time.Second {
+		t.Errorf("an open pipe held the service for %v", time.Since(start))
+	}
+}
 
-	second := d.connect(t)
+// tries returns what GetInfo says about the attempts left.
+func (d *deployment) tries(t *testing.T) (uint32, bool) {
+	t.Helper()
+	var info map[string]dbus.Variant
+	if err := d.call("GetInfo", &info, nil); err != nil {
+		t.Fatal(err)
+	}
+	return info["triesLeft"].Value().(uint32), info["blocked"].Value().(bool)
+}
+
+func TestDBusUserLimit(t *testing.T) {
+	d := deploy(t)
+	d.sw.SetMaxTries(t, 32)
 	var out map[string]dbus.Variant
-	wantError(t, call(second, "MakeCredential", makeRequest(), &out), "Busy")
+	for i := range verify.MaxFailures {
+		wantError(t, d.call("MakeCredential", &out, []any{makeRequest()}, "wrong-pin"), "PinInvalid")
+		if left, _ := d.tries(t); int(left) != verify.MaxFailures-i-1 {
+			t.Fatalf("after %d wrong PINs: %d left", i+1, left)
+		}
+	}
+	if _, blocked := d.tries(t); !blocked {
+		t.Fatal("not blocked")
+	}
+	wantError(t, d.call("MakeCredential", &out, []any{makeRequest()}, pin), "Blocked")
+	wantError(t, d.call("Unblock", nil, []any{uint32(os.Getuid())}), "AccessDenied") //nolint:gosec // uids fit
+}
 
-	_ = first.Close() // must close the dialog and free the service
-	tpmtest.FakePinentry(t, d.dir, pin)
-	waitFor(t, "service to be free", func() bool { return call(second, "MakeCredential", makeRequest(), &out) == nil })
+func TestDBusExitsWhenIdle(t *testing.T) {
+	d := deploy(t, "-idle", "500ms")
+	done := make(chan error, 1)
+	go func() { done <- d.daemon.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("daemon exited with %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("daemon did not exit when idle")
+	}
+	if d.owned(t) {
+		t.Fatal("name still owned")
+	}
+	if !strings.Contains(d.log.String(), "idle, exiting") {
+		t.Fatalf("log: %s", d.log.String())
+	}
+}
+
+// The PIN goes through a pipe, so a bus monitor never sees it.
+func TestPINNotOnTheBus(t *testing.T) {
+	d := deploy(t)
+	monitor := exec.Command("busctl", "--address="+d.bus, "monitor")
+	var seen bytes.Buffer
+	monitor.Stdout = &seen
+	if err := monitor.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	var out map[string]dbus.Variant
+	if err := d.call("MakeCredential", &out, []any{makeRequest()}, pin); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	_ = monitor.Process.Kill()
+	_ = monitor.Wait()
+	if !strings.Contains(seen.String(), "MakeCredential") {
+		t.Fatalf("the monitor saw nothing:\n%s", seen.String())
+	}
+	if strings.Contains(seen.String(), pin) {
+		t.Fatal("the PIN is visible on the bus")
+	}
+}
+
+// The command line tool goes through the service like the browser does.
+func TestCLI(t *testing.T) {
+	d := deploy(t)
+	dir := t.TempDir()
+	program, _ := tpmtest.FakePinentry(t, dir, pin, pin)
+	cli := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command(build(t, "../../cmd/tpm-passkey"), args...)
+		cmd.Env = d.env("TPM_PASSKEY_PINENTRY=" + program)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("tpm-passkey %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	created := cli("create", "-rk", rpID, "alice")
+	m := regexp.MustCompile(`id: +(\S+)\npubkey: +(\S+)`).FindStringSubmatch(created)
+	if m == nil {
+		t.Fatalf("create: %s", created)
+	}
+	if out := cli("sign", rpID, m[1], m[2]); !strings.Contains(out, "signature verifies") {
+		t.Fatalf("sign: %s", out)
+	}
+	if out := cli("list"); !strings.Contains(out, rpID+"  alice") {
+		t.Fatalf("list: %s", out)
+	}
+	if out := cli("status"); !strings.Contains(out, "PIN set:            true") {
+		t.Fatalf("status: %s", out)
+	}
 }
 
 func waitFor(t *testing.T, what string, cond func() bool) {
@@ -279,40 +354,4 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", what)
-}
-
-// Root-owned callers only, unless told otherwise.
-func TestCallerFilesMustBeRootOwned(t *testing.T) {
-	if _, err := dbusapi.NewCallers([]string{self(t)}, false); err == nil {
-		t.Fatal("accepted a user-writable executable")
-	}
-	if _, err := dbusapi.NewCallers([]string{"/usr/bin/busctl"}, false); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// Register and log in with nothing but busctl.
-func TestBusctl(t *testing.T) {
-	d := deploy(t, []string{"/usr/bin/busctl"}, pin, pin)
-	busctl := func(method string, args ...string) string {
-		t.Helper()
-		cmd := exec.Command("busctl", append([]string{"--address=" + d.bus, "call", "--",
-			dbusapi.Name, string(dbusapi.Path), dbusapi.Interface, method}, args...)...)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("busctl %s: %v\n%s", method, err, out)
-		}
-		return string(out)
-	}
-	zeros := strings.Fields(strings.Repeat("0 ", 32))
-	args := append([]string{"a{sv}", "5", "rpId", "s", rpID, "clientDataHash", "ay", "32"}, zeros...)
-	args = append(args, "userId", "ay", "2", "117", "49", "residentKey", "b", "true", "algorithms", "ax", "1", "-7")
-	if out := busctl("MakeCredential", args...); !strings.Contains(out, `"attestationObject"`) {
-		t.Fatalf("unexpected output: %s", out)
-	}
-	args = append([]string{"a{sv}", "2", "rpId", "s", rpID, "clientDataHash", "ay", "32"}, zeros...)
-	out := busctl("GetAssertion", args...)
-	if !regexp.MustCompile(`"userHandle" ay 2 117 49`).MatchString(out) || !strings.Contains(out, `"signature"`) {
-		t.Fatalf("unexpected output: %s", out)
-	}
 }

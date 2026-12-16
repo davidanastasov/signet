@@ -1,13 +1,16 @@
-// Package dbusapi offers the authenticator on D-Bus.
+// Package dbusapi offers the authenticator on the system bus. The service runs
+// as its own system user; each caller's data is chosen by the caller's user ID,
+// which the bus takes from the kernel. It shows no dialogs: callers ask the user
+// and pass the PIN in through a pipe.
 package dbusapi
 
 import (
-	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/introspect"
@@ -29,69 +32,79 @@ const (
 
 // Service serves the authenticator on a bus.
 type Service struct {
-	conn    *dbus.Conn
-	callers *Callers
-	auth    *webauthn.Authenticator
-	store   *store.Store
-	vault   *verify.Vault
+	tpm  *tpm.TPM
+	root string // one folder per user ID below this
+	// uidOf returns the user ID of a bus connection. Tests replace it.
+	uidOf func(sender string) (uint32, error)
 
-	busy sync.Mutex // one ceremony at a time, so dialogs cannot pile up
-
-	mu      sync.Mutex
-	current string // unique name of the caller being served
-	cancel  context.CancelFunc
+	mu   sync.Mutex // one operation at a time; the TPM is serial anyway
+	last time.Time  // end of the last call, for the idle exit
 }
 
-// Serve exports the service and takes its name. It returns at once.
-func Serve(conn *dbus.Conn, callers *Callers, auth *webauthn.Authenticator, s *store.Store, v *verify.Vault) (*Service, error) {
-	svc := &Service{conn: conn, callers: callers, auth: auth, store: s, vault: v}
+// New returns a service for a TPM and a state folder.
+func New(dev *tpm.TPM, root string) *Service {
+	return &Service{tpm: dev, root: root, last: time.Now()}
+}
 
+// Serve exports the service on conn and takes its name.
+func (s *Service) Serve(conn *dbus.Conn) error {
+	s.uidOf = func(sender string) (uint32, error) { return callerUID(conn, sender) }
 	if err := conn.ExportMethodTable(map[string]any{
-		"GetInfo":         svc.getInfo,
-		"MakeCredential":  svc.makeCredential,
-		"GetAssertion":    svc.getAssertion,
-		"ListCredentials": svc.listCredentials,
+		"GetInfo":         s.getInfo,
+		"FindCredentials": s.findCredentials,
+		"MakeCredential":  s.makeCredential,
+		"GetAssertion":    s.getAssertion,
+		"SetPIN":          s.setPIN,
+		"ChangePIN":       s.changePIN,
+		"ListCredentials": s.listCredentials,
+		"Unblock":         s.unblock,
 	}, Path, Interface); err != nil {
-		return nil, err
+		return err
 	}
 	if err := conn.Export(introspect.NewIntrospectable(node), Path, "org.freedesktop.DBus.Introspectable"); err != nil {
-		return nil, err
+		return err
 	}
-	// Tells us when a caller disconnects in the middle of a ceremony.
-	if err := conn.AddMatchSignal(
-		dbus.WithMatchSender("org.freedesktop.DBus"),
-		dbus.WithMatchInterface("org.freedesktop.DBus"),
-		dbus.WithMatchMember("NameOwnerChanged"),
-	); err != nil {
-		return nil, err
-	}
-	signals := make(chan *dbus.Signal, 64)
-	conn.Signal(signals)
-	go svc.watch(signals)
-
 	reply, err := conn.RequestName(Name, dbus.NameFlagDoNotQueue)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if reply != dbus.RequestNameReplyPrimaryOwner {
-		return nil, fmt.Errorf("%s is already running", Name)
+		return fmt.Errorf("%s is already running", Name)
 	}
-	return svc, nil
+	return nil
 }
 
-func (s *Service) watch(signals <-chan *dbus.Signal) {
-	for sig := range signals {
-		if sig.Name != "org.freedesktop.DBus.NameOwnerChanged" || len(sig.Body) != 3 {
-			continue
-		}
-		name, _ := sig.Body[0].(string)
-		owner, _ := sig.Body[2].(string)
+// WaitIdle returns once no call has come for the given time. It then gives up
+// the name, so that the next call starts a new instance instead of reaching one
+// that is exiting, and waits for calls already on their way.
+func (s *Service) WaitIdle(conn *dbus.Conn, idle time.Duration) {
+	for {
 		s.mu.Lock()
-		if owner == "" && name == s.current && s.cancel != nil {
-			s.cancel()
-		}
+		wait := idle - time.Since(s.last)
 		s.mu.Unlock()
+		if wait <= 0 {
+			break
+		}
+		time.Sleep(wait)
 	}
+	_, _ = conn.ReleaseName(Name)
+	time.Sleep(time.Second)
+	s.mu.Lock() // not released: the process exits
+}
+
+// callerUID asks the bus who is calling. The answer comes from the kernel, so a
+// caller cannot choose it.
+func callerUID(conn *dbus.Conn, sender string) (uint32, error) {
+	var creds map[string]dbus.Variant
+	err := conn.BusObject().Call("org.freedesktop.DBus.GetConnectionCredentials", 0, sender).Store(&creds)
+	if err != nil {
+		return 0, fmt.Errorf("caller credentials: %w", err)
+	}
+	uid, ok := creds["UnixUserID"].Value().(uint32)
+	if !ok {
+		return 0, errors.New("caller has no user ID")
+	}
+	return uid, nil
 }
 
 var node = &introspect.Node{
@@ -102,58 +115,65 @@ var node = &introspect.Node{
 			Name: Interface,
 			Methods: []introspect.Method{
 				{Name: "GetInfo", Args: []introspect.Arg{{Name: "info", Type: "a{sv}", Direction: "out"}}},
+				{Name: "FindCredentials", Args: []introspect.Arg{
+					{Name: "rpId", Type: "s", Direction: "in"},
+					{Name: "allowList", Type: "aay", Direction: "in"},
+					{Name: "credentials", Type: "aa{sv}", Direction: "out"},
+				}},
 				{Name: "MakeCredential", Args: []introspect.Arg{
 					{Name: "request", Type: "a{sv}", Direction: "in"},
+					{Name: "pin", Type: "h", Direction: "in"},
 					{Name: "response", Type: "a{sv}", Direction: "out"},
 				}},
 				{Name: "GetAssertion", Args: []introspect.Arg{
 					{Name: "request", Type: "a{sv}", Direction: "in"},
+					{Name: "pin", Type: "h", Direction: "in"},
 					{Name: "response", Type: "a{sv}", Direction: "out"},
 				}},
+				{Name: "SetPIN", Args: []introspect.Arg{{Name: "pin", Type: "h", Direction: "in"}}},
+				{Name: "ChangePIN", Args: []introspect.Arg{
+					{Name: "oldPin", Type: "h", Direction: "in"},
+					{Name: "newPin", Type: "h", Direction: "in"},
+				}},
 				{Name: "ListCredentials", Args: []introspect.Arg{{Name: "credentials", Type: "aa{sv}", Direction: "out"}}},
+				{Name: "Unblock", Args: []introspect.Arg{{Name: "uid", Type: "u", Direction: "in"}}},
 			},
 		},
 	},
 }
 
-// authorize checks the caller. Every method starts with it.
-func (s *Service) authorize(method string, sender dbus.Sender) *dbus.Error {
-	exe, err := s.callers.check(s.conn, string(sender))
-	if err != nil {
-		slog.Warn("rejected", "method", method, "sender", sender, "reason", err)
-		return dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", []any{"caller not allowed"})
-	}
-	slog.Info("accepted", "method", method, "caller", exe)
-	return nil
+// user is everything that belongs to one caller.
+type user struct {
+	uid   uint32
+	store *store.Store
+	vault *verify.Vault
+	auth  *webauthn.Authenticator
 }
 
-// ceremony runs fn for a caller, one at a time, until the caller disconnects.
-func (s *Service) ceremony(method string, sender dbus.Sender, fn func(context.Context) (map[string]dbus.Variant, error)) (map[string]dbus.Variant, *dbus.Error) {
-	if err := s.authorize(method, sender); err != nil {
-		return nil, err
-	}
-	if !s.busy.TryLock() {
-		return nil, dbus.NewError(errorPrefix+"Busy", []any{"another request is in progress"})
-	}
-	defer s.busy.Unlock()
-
-	ctx, cancel := context.WithCancel(context.Background())
+// serve runs fn for the calling user, one call at a time.
+func (s *Service) serve(method string, sender dbus.Sender, fn func(u *user) error) *dbus.Error {
 	s.mu.Lock()
-	s.current, s.cancel = string(sender), cancel
-	s.mu.Unlock()
 	defer func() {
-		s.mu.Lock()
-		s.current, s.cancel = "", nil
+		s.last = time.Now()
 		s.mu.Unlock()
-		cancel()
 	}()
-
-	out, err := fn(ctx)
+	uid, err := s.uidOf(string(sender))
 	if err != nil {
-		slog.Warn("failed", "method", method, "error", err)
-		return nil, dbusError(err)
+		slog.Warn("rejected", "method", method, "sender", sender, "reason", err)
+		return dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", []any{"unknown caller"})
 	}
-	return out, nil
+	st, err := store.ForUser(s.root, uid)
+	if err == nil {
+		vault := verify.NewVault(s.tpm, st)
+		err = fn(&user{uid, st, vault, webauthn.New(vault, st)})
+	}
+	if err != nil {
+		// No site or account names in the log: the uid and the error are enough.
+		slog.Warn("failed", "method", method, "uid", uid, "error", err)
+		return dbusError(err)
+	}
+	slog.Info("done", "method", method, "uid", uid)
+	return nil
 }
 
 // dbusError hides details the caller has no use for.
@@ -166,38 +186,76 @@ func dbusError(err error) *dbus.Error {
 		{webauthn.ErrCredentialExcluded, "CredentialExcluded"},
 		{webauthn.ErrUnsupportedAlgorithm, "NotSupported"},
 		{webauthn.ErrInvalidRequest, "InvalidRequest"},
+		{webauthn.ErrNotVerified, "InvalidRequest"},
 		{verify.ErrNoPIN, "PinNotSet"},
-		{verify.ErrCancelled, "Cancelled"},
-		{context.Canceled, "Cancelled"},
+		{verify.ErrBlocked, "Blocked"},
+		{store.ErrPINExists, "PinExists"},
 		{tpm.ErrWrongPIN, "PinInvalid"},
 		{tpm.ErrLockout, "PinBlocked"},
+		{tpm.ErrDifferentTPM, "DifferentTPM"},
 	} {
 		if errors.Is(err, known.err) {
 			return dbus.NewError(errorPrefix+known.name, []any{known.err.Error()})
 		}
 	}
+	if errors.Is(err, errNotRoot) {
+		return dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", []any{err.Error()})
+	}
+	if errors.Is(err, verify.ErrBadPIN) { // the rule broken is no secret
+		return dbus.NewError(errorPrefix+"PinPolicy", []any{err.Error()})
+	}
 	return dbus.NewError(errorPrefix+"Failed", []any{"operation failed"})
 }
 
-func (s *Service) getInfo(sender dbus.Sender) (map[string]dbus.Variant, *dbus.Error) {
-	if err := s.authorize("GetInfo", sender); err != nil {
-		return nil, err
-	}
-	pinSet, err := s.vault.HasPIN()
+func (s *Service) getInfo(sender dbus.Sender) (out map[string]dbus.Variant, derr *dbus.Error) {
+	derr = s.serve("GetInfo", sender, func(u *user) error {
+		pinSet, err := u.vault.HasPIN()
+		if err != nil {
+			return err
+		}
+		blocked, err := u.vault.Blocked()
+		if err != nil {
+			return err
+		}
+		left, err := u.vault.TriesLeft()
+		if err != nil {
+			return err
+		}
+		out = map[string]dbus.Variant{
+			"aaguid":           dbus.MakeVariant(webauthn.AAGUID[:]),
+			"algorithms":       dbus.MakeVariant([]int64{webauthn.AlgES256}),
+			"pinSet":           dbus.MakeVariant(pinSet),
+			"blocked":          dbus.MakeVariant(blocked),
+			"triesLeft":        dbus.MakeVariant(uint32(left)), //nolint:gosec // 0 to MaxFailures
+			"residentKey":      dbus.MakeVariant(true),
+			"userVerification": dbus.MakeVariant(true),
+		}
+		return nil
+	})
+	return out, derr
+}
+
+func (s *Service) findCredentials(sender dbus.Sender, rpID string, allow [][]byte) (out []map[string]dbus.Variant, derr *dbus.Error) {
+	derr = s.serve("FindCredentials", sender, func(u *user) error {
+		found, err := u.auth.Find(rpID, allow)
+		out = []map[string]dbus.Variant{}
+		for _, a := range found {
+			out = append(out, map[string]dbus.Variant{
+				"credentialId": dbus.MakeVariant(a.CredentialID),
+				"account":      dbus.MakeVariant(a.Name),
+			})
+		}
+		return err
+	})
+	return out, derr
+}
+
+func (s *Service) makeCredential(sender dbus.Sender, request map[string]dbus.Variant, pinFD dbus.UnixFD) (out map[string]dbus.Variant, derr *dbus.Error) {
+	pin, err := readPIN(pinFD)
 	if err != nil {
 		return nil, dbusError(err)
 	}
-	return map[string]dbus.Variant{
-		"aaguid":           dbus.MakeVariant(webauthn.AAGUID[:]),
-		"algorithms":       dbus.MakeVariant([]int64{webauthn.AlgES256}),
-		"pinSet":           dbus.MakeVariant(pinSet),
-		"residentKey":      dbus.MakeVariant(true),
-		"userVerification": dbus.MakeVariant(true),
-	}, nil
-}
-
-func (s *Service) makeCredential(sender dbus.Sender, request map[string]dbus.Variant) (map[string]dbus.Variant, *dbus.Error) {
-	return s.ceremony("MakeCredential", sender, func(ctx context.Context) (map[string]dbus.Variant, error) {
+	derr = s.serve("MakeCredential", sender, func(u *user) error {
 		d := decoder{in: request}
 		req := webauthn.MakeCredentialRequest{
 			RPID:           get[string](&d, "rpId", true),
@@ -211,41 +269,47 @@ func (s *Service) makeCredential(sender dbus.Sender, request map[string]dbus.Var
 			ExcludeList:    get[[][]byte](&d, "excludeList", false),
 		}
 		if d.err != nil {
-			return nil, d.err
+			return d.err
 		}
-		rsp, err := s.auth.MakeCredential(ctx, req)
+		rsp, err := u.auth.MakeCredential(req, pin)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		spki, err := x509.MarshalPKIXPublicKey(rsp.PublicKey)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return map[string]dbus.Variant{
+		out = map[string]dbus.Variant{
 			"credentialId":      dbus.MakeVariant(rsp.CredentialID),
 			"authData":          dbus.MakeVariant(rsp.AuthData),
 			"attestationObject": dbus.MakeVariant(rsp.AttestationObject),
 			"publicKey":         dbus.MakeVariant(spki),
-		}, nil
+		}
+		return nil
 	})
+	return out, derr
 }
 
-func (s *Service) getAssertion(sender dbus.Sender, request map[string]dbus.Variant) (map[string]dbus.Variant, *dbus.Error) {
-	return s.ceremony("GetAssertion", sender, func(ctx context.Context) (map[string]dbus.Variant, error) {
+func (s *Service) getAssertion(sender dbus.Sender, request map[string]dbus.Variant, pinFD dbus.UnixFD) (out map[string]dbus.Variant, derr *dbus.Error) {
+	pin, err := readPIN(pinFD)
+	if err != nil {
+		return nil, dbusError(err)
+	}
+	derr = s.serve("GetAssertion", sender, func(u *user) error {
 		d := decoder{in: request}
 		req := webauthn.GetAssertionRequest{
 			RPID:           get[string](&d, "rpId", true),
 			ClientDataHash: d.hash("clientDataHash"),
-			AllowList:      get[[][]byte](&d, "allowList", false),
+			CredentialID:   get[[]byte](&d, "credentialId", true),
 		}
 		if d.err != nil {
-			return nil, d.err
+			return d.err
 		}
-		rsp, err := s.auth.GetAssertion(ctx, req)
+		rsp, err := u.auth.GetAssertion(req, pin)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		out := map[string]dbus.Variant{
+		out = map[string]dbus.Variant{
 			"credentialId": dbus.MakeVariant(rsp.CredentialID),
 			"authData":     dbus.MakeVariant(rsp.AuthData),
 			"signature":    dbus.MakeVariant(rsp.Signature),
@@ -253,29 +317,59 @@ func (s *Service) getAssertion(sender dbus.Sender, request map[string]dbus.Varia
 		if rsp.UserHandle != nil {
 			out["userHandle"] = dbus.MakeVariant(rsp.UserHandle)
 		}
-		return out, nil
+		return nil
 	})
+	return out, derr
 }
 
-func (s *Service) listCredentials(sender dbus.Sender) ([]map[string]dbus.Variant, *dbus.Error) {
-	if err := s.authorize("ListCredentials", sender); err != nil {
-		return nil, err
-	}
-	list, err := s.store.List("")
+func (s *Service) setPIN(sender dbus.Sender, pinFD dbus.UnixFD) *dbus.Error {
+	pin, err := readPIN(pinFD)
 	if err != nil {
-		return nil, dbusError(err)
+		return dbusError(err)
 	}
-	out := []map[string]dbus.Variant{}
-	for _, c := range list {
-		out = append(out, map[string]dbus.Variant{
-			"credentialId":    dbus.MakeVariant(c.ID),
-			"rpId":            dbus.MakeVariant(c.RPID),
-			"userName":        dbus.MakeVariant(c.UserName),
-			"userDisplayName": dbus.MakeVariant(c.DisplayName),
-			"created":         dbus.MakeVariant(c.Created.Unix()),
-		})
+	return s.serve("SetPIN", sender, func(u *user) error { return u.vault.SetPIN(pin) })
+}
+
+func (s *Service) changePIN(sender dbus.Sender, oldFD, newFD dbus.UnixFD) *dbus.Error {
+	oldPIN, err1 := readPIN(oldFD)
+	newPIN, err2 := readPIN(newFD)
+	if err := errors.Join(err1, err2); err != nil {
+		return dbusError(err)
 	}
-	return out, nil
+	return s.serve("ChangePIN", sender, func(u *user) error { return u.vault.ChangePIN(oldPIN, newPIN) })
+}
+
+func (s *Service) listCredentials(sender dbus.Sender) (out []map[string]dbus.Variant, derr *dbus.Error) {
+	derr = s.serve("ListCredentials", sender, func(u *user) error {
+		list, err := u.store.List("")
+		out = []map[string]dbus.Variant{}
+		for _, c := range list {
+			out = append(out, map[string]dbus.Variant{
+				"credentialId":    dbus.MakeVariant(c.ID),
+				"rpId":            dbus.MakeVariant(c.RPID),
+				"userName":        dbus.MakeVariant(c.UserName),
+				"userDisplayName": dbus.MakeVariant(c.DisplayName),
+				"created":         dbus.MakeVariant(c.Created.Unix()),
+			})
+		}
+		return err
+	})
+	return out, derr
+}
+
+var errNotRoot = errors.New("only root may unblock")
+
+func (s *Service) unblock(sender dbus.Sender, uid uint32) *dbus.Error {
+	return s.serve("Unblock", sender, func(u *user) error {
+		if u.uid != 0 {
+			return errNotRoot
+		}
+		st, err := store.ForUser(s.root, uid)
+		if err != nil {
+			return err
+		}
+		return verify.NewVault(s.tpm, st).Unblock()
+	})
 }
 
 // decoder reads request fields and remembers the first problem.

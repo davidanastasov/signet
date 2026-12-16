@@ -3,7 +3,6 @@ package e2e
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -28,33 +27,14 @@ const (
 	pin    = "e2e-test-pin"
 )
 
-// person types the PIN given and picks the account given.
-type person struct {
-	pin      string
-	choose   int
-	prompts  []webauthn.Prompt
-	accounts []string
-	lie      bool // claims verification without it happening
-}
-
-func (p *person) Verify(_ context.Context, pr webauthn.Prompt, use func(string) error) error {
-	p.prompts = append(p.prompts, pr)
-	if p.lie {
-		return nil
-	}
-	return use(p.pin)
-}
-
-func (p *person) Choose(_ context.Context, _ string, accounts []string) (int, error) {
-	p.accounts = accounts
-	return p.choose, nil
-}
-
 type world struct {
 	auth   *webauthn.Authenticator
-	person *person
+	vault  *verify.Vault
 	store  *store.Store
 	server *rp.WebAuthn
+	pin    string // what the user types
+	choose int    // the account the user picks
+	offers []webauthn.Account
 }
 
 func newWorld(t *testing.T) *world {
@@ -75,8 +55,21 @@ func newWorld(t *testing.T) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &person{pin: pin}
-	return &world{webauthn.New(vault, st, p), p, st, server}
+	return &world{auth: webauthn.New(vault, st), vault: vault, store: st, server: server, pin: pin}
+}
+
+// assert finds the credentials as the native host does, picks one, and signs.
+func (w *world) assert(rpID string, hash [32]byte, allow [][]byte) (*webauthn.GetAssertionResponse, error) {
+	found, err := w.auth.Find(rpID, allow)
+	if err != nil {
+		return nil, err
+	}
+	w.offers = found
+	if len(found) == 0 {
+		return nil, webauthn.ErrNoCredentials
+	}
+	req := webauthn.GetAssertionRequest{RPID: rpID, ClientDataHash: hash, CredentialID: found[w.choose].CredentialID}
+	return w.auth.GetAssertion(req, w.pin)
 }
 
 // account is a relying party's user record.
@@ -119,11 +112,11 @@ func (w *world) register(t *testing.T, a *account, resident bool) error {
 	for _, p := range options.Response.Parameters {
 		algs = append(algs, int64(p.Algorithm))
 	}
-	rsp, err := w.auth.MakeCredential(context.Background(), webauthn.MakeCredentialRequest{
+	rsp, err := w.auth.MakeCredential(webauthn.MakeCredentialRequest{
 		RPID: rpID, RPName: "Example", ClientDataHash: hash,
 		UserID: a.id, UserName: a.name, ResidentKey: resident, Algorithms: algs,
 		ExcludeList: ids(a.creds),
-	})
+	}, w.pin)
 	if err != nil {
 		return err
 	}
@@ -171,9 +164,7 @@ func (w *world) login(t *testing.T, a *account) (uint32, error) {
 		t.Fatal(err)
 	}
 	cd, hash := clientData("webauthn.get", options.Response.Challenge.String())
-	rsp, err := w.auth.GetAssertion(context.Background(), webauthn.GetAssertionRequest{
-		RPID: rpID, ClientDataHash: hash, AllowList: ids(a.creds),
-	})
+	rsp, err := w.assert(rpID, hash, ids(a.creds))
 	if err != nil {
 		return 0, err
 	}
@@ -195,7 +186,7 @@ func (w *world) discover(t *testing.T, accounts ...*account) *account {
 		t.Fatal(err)
 	}
 	cd, hash := clientData("webauthn.get", options.Response.Challenge.String())
-	rsp, err := w.auth.GetAssertion(context.Background(), webauthn.GetAssertionRequest{RPID: rpID, ClientDataHash: hash})
+	rsp, err := w.assert(rpID, hash, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,12 +242,12 @@ func TestDiscoverableLoginChoosesAccount(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	w.person.choose = 1
+	w.choose = 1
 	if got := w.discover(t, alice, bob); got != bob {
 		t.Fatalf("logged in as %+v", got)
 	}
-	if len(w.person.accounts) != 2 || w.person.accounts[0] != "alice" {
-		t.Fatalf("offered accounts %v", w.person.accounts)
+	if len(w.offers) != 2 || w.offers[0].Name != "alice" {
+		t.Fatalf("offered accounts %v", w.offers)
 	}
 }
 
@@ -289,7 +280,7 @@ func TestExcludeList(t *testing.T) {
 				t.Fatalf("want ErrCredentialExcluded, got %v", err)
 			}
 			// Whether an account exists is only revealed to someone with the PIN.
-			w.person.pin = "wrong-pin"
+			w.pin = "wrong-pin"
 			if err := w.register(t, a, resident); !errors.Is(err, tpm.ErrWrongPIN) {
 				t.Fatalf("want ErrWrongPIN, got %v", err)
 			}
@@ -306,10 +297,14 @@ func TestWrongRPIDFails(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, allow := range [][][]byte{nil, ids(a.creds)} {
-				_, err := w.auth.GetAssertion(context.Background(), webauthn.GetAssertionRequest{RPID: "evil.example", AllowList: allow})
-				if !errors.Is(err, webauthn.ErrNoCredentials) {
-					t.Fatalf("want ErrNoCredentials, got %v", err)
+				if found, err := w.auth.Find("evil.example", allow); err != nil || len(found) != 0 {
+					t.Fatalf("found %v, %v", found, err)
 				}
+			}
+			// Asking with the right ID for the wrong site.
+			req := webauthn.GetAssertionRequest{RPID: "evil.example", CredentialID: a.creds[0].ID}
+			if _, err := w.auth.GetAssertion(req, pin); !errors.Is(err, webauthn.ErrNoCredentials) {
+				t.Fatalf("want ErrNoCredentials, got %v", err)
 			}
 		})
 	}
@@ -323,42 +318,17 @@ func TestNothingWithoutVerification(t *testing.T) {
 	}
 	other := &account{id: []byte("user-2"), name: "bob"}
 
-	w.person.pin = "wrong-pin"
-	if _, err := w.login(t, a); !errors.Is(err, tpm.ErrWrongPIN) {
-		t.Errorf("login with wrong PIN: %v", err)
-	}
-	if err := w.register(t, other, true); !errors.Is(err, tpm.ErrWrongPIN) {
-		t.Errorf("registration with wrong PIN: %v", err)
-	}
-	// Even if the user interface claims success, no flag and no signature.
-	w.person.lie = true
-	if _, err := w.login(t, a); !errors.Is(err, webauthn.ErrNotVerified) {
-		t.Errorf("login without verification: %v", err)
-	}
-	if err := w.register(t, other, true); !errors.Is(err, webauthn.ErrNotVerified) {
-		t.Errorf("registration without verification: %v", err)
+	for p, want := range map[string]error{"wrong-pin": tpm.ErrWrongPIN, "": webauthn.ErrNotVerified} {
+		w.pin = p
+		if _, err := w.login(t, a); !errors.Is(err, want) {
+			t.Errorf("login with PIN %q: %v", p, err)
+		}
+		if err := w.register(t, other, true); !errors.Is(err, want) {
+			t.Errorf("registration with PIN %q: %v", p, err)
+		}
 	}
 	if list, _ := w.store.List(rpID); len(list) != 1 {
 		t.Errorf("a failed registration stored a credential")
-	}
-}
-
-func TestEveryCeremonyPrompts(t *testing.T) {
-	w := newWorld(t)
-	a := &account{id: []byte("user-1"), name: "alice"}
-	if err := w.register(t, a, true); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		if _, err := w.login(t, a); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if len(w.person.prompts) != 3 {
-		t.Fatalf("%d prompts for 3 ceremonies", len(w.person.prompts))
-	}
-	if p := w.person.prompts[2]; p.RPID != rpID || p.Account != "alice" || p.Operation != webauthn.Login {
-		t.Fatalf("prompt = %+v", p)
 	}
 }
 
@@ -373,18 +343,21 @@ func TestRejectsBadRequests(t *testing.T) {
 	} {
 		req := good
 		change(&req)
-		if _, err := w.auth.MakeCredential(context.Background(), req); err == nil {
+		if _, err := w.auth.MakeCredential(req, pin); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
 	// Malformed IDs must be ignored, not crash.
-	for _, id := range [][]byte{{}, {1}, {1, 0xff, 0xff}, {1, 0, 0}, {1, 0, 0, 0}, bytes.Repeat([]byte{1}, 300)} {
-		_, err := w.auth.GetAssertion(context.Background(), webauthn.GetAssertionRequest{RPID: rpID, AllowList: [][]byte{id}})
+	for _, id := range [][]byte{{1}, {1, 0xff, 0xff}, {1, 0, 0}, {1, 0, 0, 0}, bytes.Repeat([]byte{1}, 300)} {
+		if found, err := w.auth.Find(rpID, [][]byte{id}); err != nil || len(found) != 0 {
+			t.Errorf("ID %x: found %v, %v", id, found, err)
+		}
+		_, err := w.auth.GetAssertion(webauthn.GetAssertionRequest{RPID: rpID, CredentialID: id}, pin)
 		if !errors.Is(err, webauthn.ErrNoCredentials) {
 			t.Errorf("ID %x: %v", id, err)
 		}
 	}
-	if len(w.person.prompts) != 0 {
-		t.Error("bad requests caused a prompt")
+	if l, _ := w.vault.Lockout(); l.Failed != 0 {
+		t.Error("bad requests reached the PIN check")
 	}
 }

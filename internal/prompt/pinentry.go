@@ -1,4 +1,4 @@
-package verify
+package prompt
 
 import (
 	"bufio"

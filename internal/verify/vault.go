@@ -17,8 +17,19 @@ import (
 	"github.com/davidanastasov/tpm-passkey/internal/tpm"
 )
 
-// ErrNoPIN means no PIN has been set up yet.
-var ErrNoPIN = errors.New("no PIN is set")
+var (
+	// ErrNoPIN means no PIN has been set up yet.
+	ErrNoPIN = errors.New("no PIN is set")
+	// ErrBlocked means the user entered too many wrong PINs in a row.
+	ErrBlocked = errors.New("too many wrong PINs: an administrator must unblock")
+	// ErrBadPIN means a new PIN does not meet the rules.
+	ErrBadPIN = errors.New("PIN does not meet the rules")
+)
+
+// MaxFailures is how many wrong PINs in a row one user may enter. Any program
+// of the user can send guesses without a dialog, and the TPM's own limit is
+// shared by everyone on the machine, so each user gets a stricter one.
+const MaxFailures = 8
 
 // PIN length limits. The TPM limits guessing, so a short PIN is acceptable, but
 // the TPM's counter forgives failures over time, so not too short.
@@ -52,11 +63,11 @@ func derive(pin string, salt []byte, iter int) ([]byte, error) {
 func checkNewPIN(pin string) error {
 	switch {
 	case !utf8.ValidString(pin):
-		return errors.New("PIN is not valid UTF-8")
+		return fmt.Errorf("%w: it is not valid UTF-8", ErrBadPIN)
 	case utf8.RuneCountInString(pin) < MinPINLength:
-		return fmt.Errorf("PIN must have at least %d characters", MinPINLength)
+		return fmt.Errorf("%w: at least %d characters", ErrBadPIN, MinPINLength)
 	case len(pin) > MaxPINLength:
-		return fmt.Errorf("PIN must have at most %d bytes", MaxPINLength)
+		return fmt.Errorf("%w: at most %d bytes", ErrBadPIN, MaxPINLength)
 	}
 	return nil
 }
@@ -113,12 +124,64 @@ func (v *Vault) ChangePIN(oldPIN, newPIN string) error {
 	if err != nil {
 		return err
 	}
-	obj, err := v.tpm.ChangePIN(&rec.Object, oldAuth, newAuth)
+	var obj *tpm.PINObject
+	err = v.counted(func() (err error) {
+		obj, err = v.tpm.ChangePIN(&rec.Object, oldAuth, newAuth)
+		return err
+	})
 	if err != nil {
 		return err
 	}
 	return v.store.ReplacePIN(store.PIN{Object: *obj, Salt: salt, Iterations: iterations})
 }
+
+// counted runs a TPM operation that checks the PIN, within the user's limit.
+// The check and the update are not atomic: callers must run one operation at a
+// time (the service holds its mutex for the whole call). Only during the one
+// second in which an exiting instance finishes calls already on their way can a
+// new instance run beside it, which allows at most one extra attempt.
+func (v *Vault) counted(fn func() error) error {
+	n, err := v.store.Failures()
+	if err != nil {
+		return err
+	}
+	if n >= MaxFailures {
+		return ErrBlocked
+	}
+	err = fn()
+	switch {
+	case err == nil:
+		return v.store.ResetFailures()
+	case errors.Is(err, tpm.ErrWrongPIN):
+		if _, serr := v.store.RecordFailure(); serr != nil {
+			return errors.Join(err, serr)
+		}
+	}
+	return err
+}
+
+// Blocked reports whether the user reached the limit of wrong PINs.
+func (v *Vault) Blocked() (bool, error) {
+	n, err := v.store.Failures()
+	return n >= MaxFailures, err
+}
+
+// TriesLeft is how many wrong PINs the user may still enter: the smaller of the
+// user's own allowance and the TPM's.
+func (v *Vault) TriesLeft() (int, error) {
+	n, err := v.store.Failures()
+	if err != nil {
+		return 0, err
+	}
+	l, err := v.tpm.Lockout()
+	if err != nil {
+		return 0, err
+	}
+	return max(0, min(MaxFailures-n, int(l.Remaining()))), nil
+}
+
+// Unblock clears the user's count of wrong PINs.
+func (v *Vault) Unblock() error { return v.store.ResetFailures() }
 
 // unlock returns the PIN record and the authorization value for a PIN that has
 // not been checked yet.
@@ -145,7 +208,7 @@ func (v *Vault) CheckPIN(pin string) error {
 	if err != nil {
 		return err
 	}
-	return v.tpm.CheckPIN(&rec.Object, auth)
+	return v.counted(func() error { return v.tpm.CheckPIN(&rec.Object, auth) })
 }
 
 // NewKey creates a signing key bound to the PIN and to a relying party.
@@ -170,7 +233,12 @@ func (v *Vault) Sign(pin string, key tpm.Wrapped, rpIDHash, digest [32]byte) ([]
 	if err != nil {
 		return nil, err
 	}
-	return v.tpm.Sign(&rec.Object, auth, key, rpIDHash, digest)
+	var sig []byte
+	err = v.counted(func() (err error) {
+		sig, err = v.tpm.Sign(&rec.Object, auth, key, rpIDHash, digest)
+		return err
+	})
+	return sig, err
 }
 
 // Lockout reports the TPM's dictionary-attack state.

@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -45,6 +47,8 @@ type state struct {
 	// Counters holds signature counters by hash of the credential ID, so it also
 	// works for credentials that are not resident without storing their IDs.
 	Counters map[string]uint32 `json:"counters,omitempty"`
+	// Failures counts wrong PINs in a row, for the per-user limit.
+	Failures int `json:"failures,omitempty"`
 }
 
 // Store is a directory holding the state. Every call reads the file again under
@@ -59,19 +63,21 @@ func Open(dir string) (*Store, error) {
 	return &Store{dir}, nil
 }
 
-// DefaultDir is where state lives unless TPM_PASSKEY_STATE is set.
-func DefaultDir() (string, error) {
-	if dir := os.Getenv("TPM_PASSKEY_STATE"); dir != "" {
+// Root is the folder holding every user's state: systemd's StateDirectory, or
+// TPM_PASSKEY_STATE.
+func Root() (string, error) {
+	if dir, _, _ := strings.Cut(os.Getenv("STATE_DIRECTORY"), ":"); filepath.IsAbs(dir) {
 		return dir, nil
 	}
-	if dir := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(dir) {
-		return filepath.Join(dir, "tpm-passkey"), nil
+	if dir := os.Getenv("TPM_PASSKEY_STATE"); filepath.IsAbs(dir) {
+		return dir, nil
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".local", "share", "tpm-passkey"), nil
+	return "", errors.New("no state folder: run under systemd (StateDirectory=) or set TPM_PASSKEY_STATE to an absolute path")
+}
+
+// ForUser opens the state of one user, in its own folder under root.
+func ForUser(root string, uid uint32) (*Store, error) {
+	return Open(filepath.Join(root, strconv.FormatUint(uint64(uid), 10)))
 }
 
 func (s *Store) path() string { return filepath.Join(s.dir, "state.json") }
@@ -215,4 +221,32 @@ func (s *Store) NextCounter(credentialID []byte) (n uint32, err error) {
 func counterKey(credentialID []byte) string {
 	sum := sha256.Sum256(credentialID)
 	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// Failures returns the number of wrong PINs in a row.
+func (s *Store) Failures() (n int, err error) {
+	err = s.locked(func(st *state) (bool, error) {
+		n = st.Failures
+		return false, nil
+	})
+	return n, err
+}
+
+// RecordFailure counts a wrong PIN and returns the new count.
+func (s *Store) RecordFailure() (n int, err error) {
+	err = s.locked(func(st *state) (bool, error) {
+		st.Failures++
+		n = st.Failures
+		return true, nil
+	})
+	return n, err
+}
+
+// ResetFailures clears the count, after a right PIN or an unblock.
+func (s *Store) ResetFailures() error {
+	return s.locked(func(st *state) (bool, error) {
+		save := st.Failures != 0
+		st.Failures = 0
+		return save, nil
+	})
 }

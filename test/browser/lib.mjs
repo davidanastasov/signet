@@ -1,5 +1,7 @@
 // Runs the real extension, native host and daemon in a real headless browser,
-// with a throwaway home directory, a private bus and a software TPM.
+// with a throwaway home directory, a private bus and a software TPM. The native
+// host shows the PIN dialog, so the fake pinentry reaches it through the
+// browser's environment.
 //
 // Isolation matters: the bus must not activate services (test/bus.conf), and the
 // browsers get no display and none of the session's environment. With the stock
@@ -174,17 +176,19 @@ export async function deploy(name, fn, tpm) {
       { stdio: ["ignore", "ignore", "ignore"] });
     if (!tpm) await until("swtpm", () => existsSync(sock));
     const bus = await line(start("dbus-daemon", [`--config-file=${join(root, "test/bus.conf")}`, "--nofork", "--print-address"]).stdout);
+    // The private bus stands in for both the session and the system bus, so
+    // nothing reaches the real ones.
     const env = {
       PATH: process.env.PATH, LANG: process.env.LANG ?? "C.UTF-8", HOME: home, XDG_RUNTIME_DIR: home,
-      DBUS_SESSION_BUS_ADDRESS: bus, TPM_PATH: tpm ?? `unix:${sock}`,
+      DBUS_SESSION_BUS_ADDRESS: bus, DBUS_SYSTEM_BUS_ADDRESS: bus, TPM_PATH: tpm ?? `unix:${sock}`,
       TPM_PASSKEY_STATE: join(home, "state"), TPM_PASSKEY_PINENTRY: pinentry(home), MOZ_HEADLESS: "1",
     };
     const answers = (...list) => writeFileSync(join(home, "answers"), list.join("\n") + "\n");
+    const daemon = start(join(bin, "tpm-passkeyd"), ["-idle", "0"], { env });
+    await until("daemon", () => daemon.log.includes("ready"));
     answers(pin, pin);
     execFileSync(join(bin, "tpm-passkey"), ["pin", "set"], { env });
     execFileSync(join(root, "scripts/install-host.sh"), [join(bin, "tpm-passkey-host")], { env });
-    const daemon = start(join(bin, "tpm-passkeyd"), ["-insecure-callers", "-allow", join(bin, "tpm-passkey-host")], { env });
-    await until("daemon", () => daemon.log.includes("ready"));
     browser = await browsers[name](home, env);
     // Opens a page and returns a function that runs code in it.
     const open = async (url) => {
