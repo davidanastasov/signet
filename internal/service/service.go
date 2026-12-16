@@ -1,8 +1,8 @@
-// Package dbusapi offers the authenticator on the system bus. The service runs
-// as its own system user; each caller's data is chosen by the caller's user ID,
-// which the bus takes from the kernel. It shows no dialogs: callers ask the user
-// and pass the PIN in through a pipe.
-package dbusapi
+// Package service serves the authenticator on the system bus; the contract is
+// in dbusapi. The service runs as its own system user; each caller's data is
+// chosen by the caller's user ID, which the bus takes from the kernel. It shows
+// no dialogs: callers ask the user and pass the PIN in through a pipe.
+package service
 
 import (
 	"crypto/x509"
@@ -15,19 +15,12 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/introspect"
 
+	"davidanastasov.com/signet/dbusapi"
+
 	"github.com/davidanastasov/tpm-passkey/internal/store"
 	"github.com/davidanastasov/tpm-passkey/internal/tpm"
 	"github.com/davidanastasov/tpm-passkey/internal/verify"
 	"github.com/davidanastasov/tpm-passkey/internal/webauthn"
-)
-
-// Names on the bus.
-const (
-	Name      = "io.github.davidanastasov.TpmPasskey1"
-	Interface = Name
-	Path      = dbus.ObjectPath("/io/github/davidanastasov/TpmPasskey1")
-
-	errorPrefix = Name + ".Error."
 )
 
 // Service serves the authenticator on a bus.
@@ -49,7 +42,25 @@ func New(dev *tpm.TPM, root string) *Service {
 // Serve exports the service on conn and takes its name.
 func (s *Service) Serve(conn *dbus.Conn) error {
 	s.uidOf = func(sender string) (uint32, error) { return callerUID(conn, sender) }
-	if err := conn.ExportMethodTable(map[string]any{
+	if err := conn.ExportMethodTable(s.methods(), dbusapi.Path, dbusapi.Interface); err != nil {
+		return err
+	}
+	if err := conn.Export(introspect.Introspectable(dbusapi.Introspection), dbusapi.Path, "org.freedesktop.DBus.Introspectable"); err != nil {
+		return err
+	}
+	reply, err := conn.RequestName(dbusapi.Name, dbus.NameFlagDoNotQueue)
+	if err != nil {
+		return err
+	}
+	if reply != dbus.RequestNameReplyPrimaryOwner {
+		return fmt.Errorf("%s is already running", dbusapi.Name)
+	}
+	return nil
+}
+
+// methods are the calls of the interface.
+func (s *Service) methods() map[string]any {
+	return map[string]any{
 		"GetInfo":         s.getInfo,
 		"FindCredentials": s.findCredentials,
 		"MakeCredential":  s.makeCredential,
@@ -58,20 +69,7 @@ func (s *Service) Serve(conn *dbus.Conn) error {
 		"ChangePIN":       s.changePIN,
 		"ListCredentials": s.listCredentials,
 		"Unblock":         s.unblock,
-	}, Path, Interface); err != nil {
-		return err
 	}
-	if err := conn.Export(introspect.NewIntrospectable(node), Path, "org.freedesktop.DBus.Introspectable"); err != nil {
-		return err
-	}
-	reply, err := conn.RequestName(Name, dbus.NameFlagDoNotQueue)
-	if err != nil {
-		return err
-	}
-	if reply != dbus.RequestNameReplyPrimaryOwner {
-		return fmt.Errorf("%s is already running", Name)
-	}
-	return nil
 }
 
 // WaitIdle returns once no call has come for the given time. It then gives up
@@ -87,7 +85,7 @@ func (s *Service) WaitIdle(conn *dbus.Conn, idle time.Duration) {
 		}
 		time.Sleep(wait)
 	}
-	_, _ = conn.ReleaseName(Name)
+	_, _ = conn.ReleaseName(dbusapi.Name)
 	time.Sleep(time.Second)
 	s.mu.Lock() // not released: the process exits
 }
@@ -105,41 +103,6 @@ func callerUID(conn *dbus.Conn, sender string) (uint32, error) {
 		return 0, errors.New("caller has no user ID")
 	}
 	return uid, nil
-}
-
-var node = &introspect.Node{
-	Name: string(Path),
-	Interfaces: []introspect.Interface{
-		introspect.IntrospectData,
-		{
-			Name: Interface,
-			Methods: []introspect.Method{
-				{Name: "GetInfo", Args: []introspect.Arg{{Name: "info", Type: "a{sv}", Direction: "out"}}},
-				{Name: "FindCredentials", Args: []introspect.Arg{
-					{Name: "rpId", Type: "s", Direction: "in"},
-					{Name: "allowList", Type: "aay", Direction: "in"},
-					{Name: "credentials", Type: "aa{sv}", Direction: "out"},
-				}},
-				{Name: "MakeCredential", Args: []introspect.Arg{
-					{Name: "request", Type: "a{sv}", Direction: "in"},
-					{Name: "pin", Type: "h", Direction: "in"},
-					{Name: "response", Type: "a{sv}", Direction: "out"},
-				}},
-				{Name: "GetAssertion", Args: []introspect.Arg{
-					{Name: "request", Type: "a{sv}", Direction: "in"},
-					{Name: "pin", Type: "h", Direction: "in"},
-					{Name: "response", Type: "a{sv}", Direction: "out"},
-				}},
-				{Name: "SetPIN", Args: []introspect.Arg{{Name: "pin", Type: "h", Direction: "in"}}},
-				{Name: "ChangePIN", Args: []introspect.Arg{
-					{Name: "oldPin", Type: "h", Direction: "in"},
-					{Name: "newPin", Type: "h", Direction: "in"},
-				}},
-				{Name: "ListCredentials", Args: []introspect.Arg{{Name: "credentials", Type: "aa{sv}", Direction: "out"}}},
-				{Name: "Unblock", Args: []introspect.Arg{{Name: "uid", Type: "u", Direction: "in"}}},
-			},
-		},
-	},
 }
 
 // user is everything that belongs to one caller.
@@ -195,16 +158,16 @@ func dbusError(err error) *dbus.Error {
 		{tpm.ErrDifferentTPM, "DifferentTPM"},
 	} {
 		if errors.Is(err, known.err) {
-			return dbus.NewError(errorPrefix+known.name, []any{known.err.Error()})
+			return dbus.NewError(dbusapi.ErrorPrefix+known.name, []any{known.err.Error()})
 		}
 	}
 	if errors.Is(err, errNotRoot) {
 		return dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", []any{err.Error()})
 	}
 	if errors.Is(err, verify.ErrBadPIN) { // the rule broken is no secret
-		return dbus.NewError(errorPrefix+"PinPolicy", []any{err.Error()})
+		return dbus.NewError(dbusapi.ErrorPrefix+"PinPolicy", []any{err.Error()})
 	}
-	return dbus.NewError(errorPrefix+"Failed", []any{"operation failed"})
+	return dbus.NewError(dbusapi.ErrorPrefix+"Failed", []any{"operation failed"})
 }
 
 func (s *Service) getInfo(sender dbus.Sender) (out map[string]dbus.Variant, derr *dbus.Error) {

@@ -3,7 +3,7 @@
 // host shows the PIN dialog, so the fake pinentry reaches it through the
 // browser's environment.
 //
-// Isolation matters: the bus must not activate services (test/bus.conf), and the
+// Isolation matters: the bus must not activate services (dbusapi/dbustest/bus.conf), and the
 // browsers get no display and none of the session's environment. With the stock
 // session configuration, a browser asking for secret storage starts ksecretd on
 // the real home and display, which asks the user for the wallet password.
@@ -175,7 +175,7 @@ export async function deploy(name, fn, tpm) {
     if (!tpm) start("swtpm", ["socket", "--tpm2", "--tpmstate", `dir=${home}/tpm`, "--server", `type=unixio,path=${sock}`, "--flags", "not-need-init,startup-clear"],
       { stdio: ["ignore", "ignore", "ignore"] });
     if (!tpm) await until("swtpm", () => existsSync(sock));
-    const bus = await line(start("dbus-daemon", [`--config-file=${join(root, "test/bus.conf")}`, "--nofork", "--print-address"]).stdout);
+    const bus = await line(start("dbus-daemon", [`--config-file=${join(root, "dbusapi/dbustest/bus.conf")}`, "--nofork", "--print-address"]).stdout);
     // The private bus stands in for both the session and the system bus, so
     // nothing reaches the real ones.
     const env = {

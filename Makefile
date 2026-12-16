@@ -25,7 +25,7 @@ swtpm-stop:
 run: build
 	@case "$$TPM_PATH" in /dev/*) echo "make run uses the software TPM; use make install for the real one" >&2; exit 1;; esac; \
 	scripts/swtpm.sh start >/dev/null; \
-	bus=$$(dbus-daemon --config-file=test/bus.conf --fork --print-address); \
+	bus=$$(dbus-daemon --config-file=dbusapi/dbustest/bus.conf --fork --print-address); \
 	echo "export DBUS_SYSTEM_BUS_ADDRESS='$$bus'"; \
 	DBUS_SYSTEM_BUS_ADDRESS=$$bus TPM_PASSKEY_STATE=$(CURDIR)/.cache/state exec bin/tpm-passkeyd -idle 0
 

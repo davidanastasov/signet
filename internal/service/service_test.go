@@ -1,13 +1,17 @@
-package dbusapi
+package service
 
 import (
+	"encoding/xml"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/godbus/dbus/v5"
+	"github.com/godbus/dbus/v5/introspect"
 	"golang.org/x/sys/unix"
+
+	"davidanastasov.com/signet/dbusapi"
 
 	"github.com/davidanastasov/tpm-passkey/internal/tpm"
 	"github.com/davidanastasov/tpm-passkey/internal/tpmtest"
@@ -34,7 +38,7 @@ func newTestService(t *testing.T) (*Service, *tpmtest.SWTPM) {
 // pinFD is what the service receives: its own descriptor for a pipe.
 func pinFD(t *testing.T, pin string) dbus.UnixFD {
 	t.Helper()
-	f, err := PINPipe(pin)
+	f, err := dbusapi.PINPipe(pin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +60,7 @@ func request(user string) map[string]dbus.Variant {
 
 func wantName(t *testing.T, err *dbus.Error, name string) {
 	t.Helper()
-	if err == nil || (err.Name != errorPrefix+name && err.Name != "org.freedesktop.DBus.Error."+name) {
+	if err == nil || (err.Name != dbusapi.ErrorPrefix+name && err.Name != "org.freedesktop.DBus.Error."+name) {
 		t.Fatalf("want %s, got %v", name, err)
 	}
 }
@@ -177,5 +181,34 @@ func TestNoPINSet(t *testing.T) {
 	wantName(t, derr, "PinNotSet")
 	if list, err := s.listCredentials(carol); err != nil || len(list) != 0 {
 		t.Fatalf("listed %v, %v", list, err)
+	}
+}
+
+func TestInterfaceMatchesXML(t *testing.T) {
+	var node introspect.Node
+	if err := xml.Unmarshal([]byte(dbusapi.Introspection), &node); err != nil {
+		t.Fatal(err)
+	}
+	inXML := map[string]bool{}
+	for _, i := range node.Interfaces {
+		if i.Name == dbusapi.Interface {
+			for _, m := range i.Methods {
+				inXML[m.Name] = true
+			}
+		}
+	}
+	if len(inXML) == 0 {
+		t.Fatalf("interface %s not in the XML", dbusapi.Interface)
+	}
+	impl := (&Service{}).methods()
+	for name := range inXML {
+		if _, ok := impl[name]; !ok {
+			t.Errorf("%s is in the XML but not implemented", name)
+		}
+	}
+	for name := range impl {
+		if !inXML[name] {
+			t.Errorf("%s is implemented but not in the XML", name)
+		}
 	}
 }

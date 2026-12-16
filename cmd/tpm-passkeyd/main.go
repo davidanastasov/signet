@@ -14,7 +14,9 @@ import (
 	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
 
-	"github.com/davidanastasov/tpm-passkey/internal/dbusapi"
+	"davidanastasov.com/signet/dbusapi"
+
+	"github.com/davidanastasov/tpm-passkey/internal/service"
 	"github.com/davidanastasov/tpm-passkey/internal/store"
 	"github.com/davidanastasov/tpm-passkey/internal/tpm"
 )
@@ -52,7 +54,7 @@ func run(idle time.Duration) error {
 	}
 	defer func() { _ = conn.Close() }()
 
-	svc := dbusapi.New(dev, root)
+	svc := service.New(dev, root)
 	if err := svc.Serve(conn); err != nil {
 		return err
 	}

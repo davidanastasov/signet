@@ -1,0 +1,43 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!-- This file is the contract. The service serves it as is; clients, also
+     non-Go ones, can generate code from it (for example zbus-xmlgen for Rust). -->
+<node name="/io/github/davidanastasov/TpmPasskey1">
+  <interface name="org.freedesktop.DBus.Introspectable">
+    <method name="Introspect">
+      <arg name="out" type="s" direction="out"></arg>
+    </method>
+  </interface>
+  <interface name="io.github.davidanastasov.TpmPasskey1">
+    <method name="GetInfo">
+      <arg name="info" type="a{sv}" direction="out"></arg>
+    </method>
+    <method name="FindCredentials">
+      <arg name="rpId" type="s" direction="in"></arg>
+      <arg name="allowList" type="aay" direction="in"></arg>
+      <arg name="credentials" type="aa{sv}" direction="out"></arg>
+    </method>
+    <method name="MakeCredential">
+      <arg name="request" type="a{sv}" direction="in"></arg>
+      <arg name="pin" type="h" direction="in"></arg>
+      <arg name="response" type="a{sv}" direction="out"></arg>
+    </method>
+    <method name="GetAssertion">
+      <arg name="request" type="a{sv}" direction="in"></arg>
+      <arg name="pin" type="h" direction="in"></arg>
+      <arg name="response" type="a{sv}" direction="out"></arg>
+    </method>
+    <method name="SetPIN">
+      <arg name="pin" type="h" direction="in"></arg>
+    </method>
+    <method name="ChangePIN">
+      <arg name="oldPin" type="h" direction="in"></arg>
+      <arg name="newPin" type="h" direction="in"></arg>
+    </method>
+    <method name="ListCredentials">
+      <arg name="credentials" type="aa{sv}" direction="out"></arg>
+    </method>
+    <method name="Unblock">
+      <arg name="uid" type="u" direction="in"></arg>
+    </method>
+  </interface>
+</node>

@@ -3,6 +3,7 @@ module github.com/davidanastasov/tpm-passkey
 go 1.27.4
 
 require (
+	davidanastasov.com/signet/dbusapi v0.0.0-00010101000000-000000000000
 	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/go-webauthn/webauthn v0.18.2
 	github.com/godbus/dbus/v5 v5.2.4
@@ -21,3 +22,5 @@ require (
 	github.com/x448/float16 v0.8.4 // indirect
 	golang.org/x/crypto v0.57.0 // indirect
 )
+
+replace davidanastasov.com/signet/dbusapi => ./dbusapi

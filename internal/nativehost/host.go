@@ -17,7 +17,7 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
-	"github.com/davidanastasov/tpm-passkey/internal/dbusapi"
+	"davidanastasov.com/signet/dbusapi"
 	"github.com/davidanastasov/tpm-passkey/internal/prompt"
 )
 
@@ -436,7 +436,7 @@ func toError(err error) *Error {
 	if !errors.As(err, &de) {
 		return &Error{Name: "NotAllowedError", Message: generic}
 	}
-	name, ours := strings.CutPrefix(de.Name, dbusapi.Name+".Error.")
+	name, ours := strings.CutPrefix(de.Name, dbusapi.ErrorPrefix)
 	if !ours { // not running, or not installed
 		return &Error{Name: "NotAllowedError", Message: generic, Fallback: true}
 	}

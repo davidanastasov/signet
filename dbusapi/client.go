@@ -47,7 +47,7 @@ func ErrorName(err error) string {
 	if !errors.As(err, &de) {
 		return ""
 	}
-	name, _ := strings.CutPrefix(de.Name, errorPrefix)
+	name, _ := strings.CutPrefix(de.Name, ErrorPrefix)
 	if name == de.Name {
 		return ""
 	}

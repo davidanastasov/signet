@@ -21,7 +21,7 @@ import (
 	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
 
-	"github.com/davidanastasov/tpm-passkey/internal/dbusapi"
+	"davidanastasov.com/signet/dbusapi"
 	"github.com/davidanastasov/tpm-passkey/internal/prompt"
 	"github.com/davidanastasov/tpm-passkey/internal/webauthn"
 )

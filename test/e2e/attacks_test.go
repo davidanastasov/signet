@@ -13,7 +13,7 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
-	"github.com/davidanastasov/tpm-passkey/internal/dbusapi"
+	"davidanastasov.com/signet/dbusapi"
 	"github.com/davidanastasov/tpm-passkey/internal/store"
 	"github.com/davidanastasov/tpm-passkey/internal/tpm"
 	"github.com/davidanastasov/tpm-passkey/internal/tpmtest"

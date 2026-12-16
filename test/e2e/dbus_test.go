@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -20,7 +19,8 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/godbus/dbus/v5"
 
-	"github.com/davidanastasov/tpm-passkey/internal/dbusapi"
+	"davidanastasov.com/signet/dbusapi"
+	"davidanastasov.com/signet/dbusapi/dbustest"
 	"github.com/davidanastasov/tpm-passkey/internal/tpmtest"
 	"github.com/davidanastasov/tpm-passkey/internal/verify"
 )
@@ -33,25 +33,6 @@ type deployment struct {
 	daemon *exec.Cmd
 	log    *bytes.Buffer
 	client *dbusapi.Client
-}
-
-// startBus runs a private dbus-daemon, so no real bus is ever involved.
-func startBus(t *testing.T) string {
-	t.Helper()
-	cmd := exec.Command("dbus-daemon", "--config-file=../bus.conf", "--nofork", "--print-address")
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	addr, err := bufio.NewReader(out).ReadString('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.TrimSpace(addr)
 }
 
 func build(t *testing.T, pkg string) string {
@@ -73,7 +54,7 @@ func (d *deployment) env(extra ...string) []string {
 // deploy starts the daemon and sets the caller's PIN.
 func deploy(t *testing.T, args ...string) *deployment {
 	t.Helper()
-	d := &deployment{bus: startBus(t), state: t.TempDir(), sw: tpmtest.Start(t), log: &bytes.Buffer{}}
+	d := &deployment{bus: dbustest.StartBus(t), state: t.TempDir(), sw: tpmtest.Start(t), log: &bytes.Buffer{}}
 	if len(args) == 0 {
 		args = []string{"-idle", "0"}
 	}
