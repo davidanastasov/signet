@@ -182,11 +182,11 @@ func (h *Host) info(ctx context.Context) (any, error) {
 		return nil, err
 	}
 	defer func() { _ = c.Close() }()
-	var info map[string]dbus.Variant
-	if err := c.Call(ctx, "GetInfo", &info); err != nil {
+	info, err := c.Info(ctx)
+	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"pinSet": info["pinSet"].Value()}, nil
+	return map[string]any{"pinSet": info.PINSet}, nil
 }
 
 func (h *Host) create(ctx context.Context, req Request) (any, error) {
@@ -219,52 +219,45 @@ func (h *Host) create(ctx context.Context, req Request) (any, error) {
 		return nil, err
 	}
 	defer func() { _ = c.Close() }()
-	var info map[string]dbus.Variant
-	if err := c.Call(ctx, "GetInfo", &info); err != nil {
+	info, err := c.Info(ctx)
+	if err != nil {
 		return nil, err
 	}
-	if info["pinSet"].Value() != true {
+	if !info.PINSet {
 		return nil, errNoPIN
 	}
-	if info["blocked"].Value() == true {
+	if info.Blocked {
 		return nil, errBlocked
 	}
 	dialogs, err := h.dialogs()
 	if err != nil {
 		return nil, err
 	}
-	request := map[string]any{
-		"rpId":            rpID,
-		"rpName":          opt.RP.Name,
-		"clientDataHash":  hash[:],
-		"userId":          []byte(opt.User.ID),
-		"userName":        opt.User.Name,
-		"userDisplayName": opt.User.DisplayName,
-		"residentKey":     resident,
-		"algorithms":      algs,
-		"excludeList":     ids(opt.Exclude),
+	request := dbusapi.MakeCredentialRequest{
+		RPID: rpID, RPName: opt.RP.Name, ClientDataHash: hash[:], UserID: opt.User.ID,
+		UserName: opt.User.Name, DisplayName: opt.User.DisplayName,
+		ResidentKey: resident, Algorithms: algs, ExcludeList: ids(opt.Exclude),
 	}
 	account := opt.User.Name
 	if account == "" {
 		account = opt.User.DisplayName
 	}
-	var out map[string]dbus.Variant
+	var reg *dbusapi.Registration
 	ceremony := prompt.Ceremony{Register: true, RPID: rpID, Account: account}
-	err = prompt.Verify(ctx, dialogs, ceremony, func(pin string) error {
-		return wrongPIN(ctx, c, c.CallWithPINs(ctx, "MakeCredential", &out, []any{request}, pin))
+	err = prompt.Verify(ctx, dialogs, ceremony, func(pin string) (err error) {
+		reg, err = c.MakeCredential(ctx, request, pin)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	f := fields{in: out}
-	id := f.bytes("credentialId")
 	cred := credential{
-		ID: id, RawID: id, Type: "public-key", Attachment: "platform",
+		ID: reg.CredentialID, RawID: reg.CredentialID, Type: "public-key", Attachment: "platform",
 		Response: registration{
 			ClientData:  clientData,
-			AuthData:    f.bytes("authData"),
-			Attestation: f.bytes("attestationObject"),
-			PublicKey:   f.bytes("publicKey"),
+			AuthData:    reg.AuthData,
+			Attestation: reg.AttestationObject,
+			PublicKey:   reg.PublicKey,
 			Algorithm:   -7,
 			Transports:  []string{"internal"},
 		},
@@ -273,7 +266,7 @@ func (h *Host) create(ctx context.Context, req Request) (any, error) {
 	if opt.Extensions.CredProps {
 		cred.Extensions["credProps"] = map[string]any{"rk": resident}
 	}
-	return cred, f.err
+	return cred, nil
 }
 
 func (h *Host) get(ctx context.Context, req Request) (any, error) {
@@ -301,8 +294,8 @@ func (h *Host) get(ctx context.Context, req Request) (any, error) {
 		return nil, err
 	}
 	defer func() { _ = c.Close() }()
-	var found []map[string]dbus.Variant
-	if err := c.Call(ctx, "FindCredentials", &found, rpID, allow); err != nil {
+	found, err := c.Find(ctx, rpID, allow)
+	if err != nil {
 		return nil, err
 	}
 	if len(found) == 0 {
@@ -314,38 +307,31 @@ func (h *Host) get(ctx context.Context, req Request) (any, error) {
 	}
 	names := make([]string, len(found))
 	for i, f := range found {
-		names[i], _ = f["account"].Value().(string)
+		names[i] = f.Name
 	}
-	choice := 0
-	if len(found) > 1 {
-		if choice, err = prompt.Choose(ctx, dialogs, rpID, names); err != nil {
-			return nil, err
-		}
+	choice, err := prompt.Choose(ctx, dialogs, rpID, names)
+	if err != nil {
+		return nil, err
 	}
-	request := map[string]any{
-		"rpId":           rpID,
-		"clientDataHash": hash[:],
-		"credentialId":   found[choice]["credentialId"].Value(),
-	}
-	var out map[string]dbus.Variant
+	request := dbusapi.GetAssertionRequest{RPID: rpID, ClientDataHash: hash[:], CredentialID: found[choice].CredentialID}
+	var got *dbusapi.Assertion
 	ceremony := prompt.Ceremony{RPID: rpID, Account: names[choice]}
-	err = prompt.Verify(ctx, dialogs, ceremony, func(pin string) error {
-		return wrongPIN(ctx, c, c.CallWithPINs(ctx, "GetAssertion", &out, []any{request}, pin))
+	err = prompt.Verify(ctx, dialogs, ceremony, func(pin string) (err error) {
+		got, err = c.GetAssertion(ctx, request, pin)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	f := fields{in: out}
-	id := f.bytes("credentialId")
-	a := assertion{ClientData: clientData, AuthData: f.bytes("authData"), Signature: f.bytes("signature")}
-	if _, ok := out["userHandle"]; ok {
-		u := f.bytes("userHandle")
+	a := assertion{ClientData: clientData, AuthData: got.AuthData, Signature: got.Signature}
+	if got.UserHandle != nil {
+		u := b64(got.UserHandle)
 		a.UserHandle = &u
 	}
 	return credential{
-		ID: id, RawID: id, Type: "public-key", Attachment: "platform",
+		ID: got.CredentialID, RawID: got.CredentialID, Type: "public-key", Attachment: "platform",
 		Response: a, Extensions: map[string]any{},
-	}, f.err
+	}, nil
 }
 
 func ids(list []descriptor) [][]byte {
@@ -393,22 +379,6 @@ func (h *Host) dialogs() (prompt.Pinentry, error) {
 	return p, nil
 }
 
-// wrongPIN turns the service's answer to a wrong PIN into one the dialog
-// understands, with the attempts left.
-func wrongPIN(ctx context.Context, c *dbusapi.Client, err error) error {
-	if dbusapi.ErrorName(err) != "PinInvalid" {
-		return err
-	}
-	var info map[string]dbus.Variant
-	left := -1
-	if c.Call(ctx, "GetInfo", &info) == nil {
-		if n, ok := info["triesLeft"].Value().(uint32); ok {
-			left = int(n)
-		}
-	}
-	return prompt.WrongPIN{Left: left}
-}
-
 // Reasons to hand a request back to the browser's own WebAuthn, where another
 // authenticator, such as a security key, may still be able to help.
 var (
@@ -447,20 +417,6 @@ func toError(err error) *Error {
 		return &Error{Name: "NotAllowedError", Message: generic, Fallback: true}
 	}
 	return &Error{Name: "NotAllowedError", Message: generic}
-}
-
-// fields reads byte strings from an answer and remembers a missing one.
-type fields struct {
-	in  map[string]dbus.Variant
-	err error
-}
-
-func (f *fields) bytes(key string) b64 {
-	v, ok := f.in[key].Value().([]byte)
-	if !ok && f.err == nil {
-		f.err = fmt.Errorf("service answer lacks %s", key)
-	}
-	return v
 }
 
 // Native messaging: a 32-bit length in native byte order, then JSON.

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"davidanastasov.com/signet/dbusapi"
+
 	"davidanastasov.com/signet/client/internal/fakes"
 	"davidanastasov.com/signet/client/internal/prompt"
 )
@@ -29,7 +31,7 @@ func TestVerifyRetriesAndShowsSite(t *testing.T) {
 	err := prompt.Verify(context.Background(), dialogs, c, func(pin string) error {
 		tried = append(tried, pin)
 		if pin != "right-pin" {
-			return prompt.WrongPIN{Left: 7}
+			return dbusapi.WrongPIN{Left: 7}
 		}
 		return nil
 	})
@@ -57,16 +59,16 @@ func TestVerifyGivesUp(t *testing.T) {
 	}
 
 	calls := 0
-	wrong := func(string) error { calls++; return prompt.WrongPIN{Left: -1} }
+	wrong := func(string) error { calls++; return dbusapi.WrongPIN{Left: -1} }
 	dialogs, _ = fakePinentry(t, "a", "b", "c", "d")
 	err = prompt.Verify(context.Background(), dialogs, prompt.Ceremony{RPID: "x"}, wrong)
-	if !errors.As(err, new(prompt.WrongPIN)) || calls != 3 {
+	if !errors.As(err, new(dbusapi.WrongPIN)) || calls != 3 {
 		t.Errorf("got %v after %d calls", err, calls)
 	}
 
 	// No attempts left: stop at once.
 	calls = 0
-	last := func(string) error { calls++; return prompt.WrongPIN{Left: 0} }
+	last := func(string) error { calls++; return dbusapi.WrongPIN{Left: 0} }
 	dialogs, _ = fakePinentry(t, "a", "b")
 	if err = prompt.Verify(context.Background(), dialogs, prompt.Ceremony{RPID: "x"}, last); calls != 1 {
 		t.Errorf("got %v after %d calls", err, calls)
@@ -129,5 +131,13 @@ func TestFindPinentrySkipsBroken(t *testing.T) {
 		if err != nil || p.Program != filepath.Join(dir, "pinentry-qt") {
 			t.Fatalf("%s: %v, %v", desktop, p, err)
 		}
+	}
+}
+
+func TestChooseOneAccountAsksNothing(t *testing.T) {
+	// Any dialog would fail: the program does not exist.
+	i, err := prompt.Choose(context.Background(), prompt.Pinentry{Program: "/nonexistent"}, "shop.example", []string{"eve"})
+	if i != 0 || err != nil {
+		t.Fatalf("got %d, %v", i, err)
 	}
 }

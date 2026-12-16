@@ -7,18 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"davidanastasov.com/signet/dbusapi"
 )
 
 // maxTries is how often one ceremony asks for the PIN. The limits that count are
 // the service's and the TPM's; this only keeps one request from using them up.
 const maxTries = 3
-
-// WrongPIN is what try returns for a PIN the service refused.
-type WrongPIN struct {
-	Left int // attempts left before blocking, or -1 if unknown
-}
-
-func (e WrongPIN) Error() string { return "wrong PIN" }
 
 // Ceremony is what the user is asked to approve.
 type Ceremony struct {
@@ -28,7 +23,7 @@ type Ceremony struct {
 }
 
 // Verify asks for the PIN and passes it to try, again while try returns
-// WrongPIN, at most three times. It returns try's last error.
+// dbusapi.WrongPIN, at most three times. It returns try's last error.
 func Verify(ctx context.Context, dialogs Pinentry, c Ceremony, try func(pin string) error) error {
 	verb, button := "Sign in to", "Sign in"
 	if c.Register {
@@ -39,7 +34,7 @@ func Verify(ctx context.Context, dialogs Pinentry, c Ceremony, try func(pin stri
 	if c.Account != "" {
 		d.Description += "\nAccount: " + clean(c.Account)
 	}
-	var last error = WrongPIN{Left: -1}
+	var last error = dbusapi.WrongPIN{Left: -1}
 	for range maxTries {
 		pin, err := dialogs.AskPIN(ctx, d)
 		if err != nil {
@@ -51,7 +46,7 @@ func Verify(ctx context.Context, dialogs Pinentry, c Ceremony, try func(pin stri
 			continue
 		}
 		last = try(pin)
-		var wrong WrongPIN
+		var wrong dbusapi.WrongPIN
 		if !errors.As(last, &wrong) {
 			return last
 		}
@@ -69,6 +64,9 @@ func Verify(ctx context.Context, dialogs Pinentry, c Ceremony, try func(pin stri
 // Choose asks which account to use and returns its index. It offers one account
 // at a time, which needs nothing beyond pinentry.
 func Choose(ctx context.Context, dialogs Pinentry, rpID string, accounts []string) (int, error) {
+	if len(accounts) == 1 { // nothing to choose
+		return 0, nil
+	}
 	for i, account := range accounts {
 		if account == "" {
 			account = "(no name)"

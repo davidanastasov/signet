@@ -3,8 +3,10 @@ package dbusapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -52,4 +54,177 @@ func ErrorName(err error) string {
 		return ""
 	}
 	return name
+}
+
+// Info is the PIN state of the caller.
+type Info struct {
+	PINSet, Blocked bool
+	TriesLeft       uint32
+}
+
+// Account is a passkey offered for a site.
+type Account struct {
+	CredentialID []byte
+	Name         string
+}
+
+type MakeCredentialRequest struct {
+	RPID, RPName   string
+	ClientDataHash []byte
+	UserID         []byte
+	UserName       string
+	DisplayName    string
+	ResidentKey    bool
+	Algorithms     []int64
+	ExcludeList    [][]byte
+}
+
+type Registration struct{ CredentialID, AuthData, AttestationObject, PublicKey []byte }
+
+type GetAssertionRequest struct {
+	RPID                         string
+	ClientDataHash, CredentialID []byte
+}
+
+type Assertion struct {
+	CredentialID, AuthData, Signature []byte
+	UserHandle                        []byte // nil when the service sends none
+}
+
+type Credential struct {
+	CredentialID []byte
+	RPID         string
+	UserName     string
+	DisplayName  string
+	Created      time.Time
+}
+
+// WrongPIN is a PIN the service refused.
+type WrongPIN struct {
+	Left int // attempts left before blocking, or -1 if unknown
+}
+
+func (WrongPIN) Error() string { return "wrong PIN" }
+
+// answer reads the keys of an a{sv} map and remembers the first missing or
+// mistyped one.
+type answer struct {
+	in  map[string]dbus.Variant
+	err error
+}
+
+func get[T any](a *answer, key string, required bool) (v T) {
+	val, ok := a.in[key]
+	if !ok && !required {
+		return v
+	}
+	v, ok = val.Value().(T)
+	if !ok && a.err == nil {
+		a.err = fmt.Errorf("service answer lacks %s", key)
+	}
+	return v
+}
+
+// Info returns the PIN state.
+func (c *Client) Info(ctx context.Context) (Info, error) {
+	var m map[string]dbus.Variant
+	if err := c.Call(ctx, "GetInfo", &m); err != nil {
+		return Info{}, err
+	}
+	a := &answer{in: m}
+	return Info{get[bool](a, "pinSet", true), get[bool](a, "blocked", true), get[uint32](a, "triesLeft", true)}, a.err
+}
+
+// Find returns the passkeys for a site, limited to allow unless that is empty.
+func (c *Client) Find(ctx context.Context, rpID string, allow [][]byte) ([]Account, error) {
+	if allow == nil {
+		allow = [][]byte{}
+	}
+	var list []map[string]dbus.Variant
+	if err := c.Call(ctx, "FindCredentials", &list, rpID, allow); err != nil {
+		return nil, err
+	}
+	out := make([]Account, len(list))
+	a := &answer{}
+	for i, m := range list {
+		a.in = m
+		out[i] = Account{get[[]byte](a, "credentialId", true), get[string](a, "account", true)}
+	}
+	return out, a.err
+}
+
+// MakeCredential creates a passkey. A refused PIN returns WrongPIN.
+func (c *Client) MakeCredential(ctx context.Context, r MakeCredentialRequest, pin string) (*Registration, error) {
+	if r.ExcludeList == nil {
+		r.ExcludeList = [][]byte{}
+	}
+	req := map[string]any{
+		"rpId": r.RPID, "rpName": r.RPName, "clientDataHash": r.ClientDataHash, "userId": r.UserID,
+		"userName": r.UserName, "userDisplayName": r.DisplayName, "residentKey": r.ResidentKey,
+		"algorithms": r.Algorithms, "excludeList": r.ExcludeList,
+	}
+	var m map[string]dbus.Variant
+	if err := c.CallWithPINs(ctx, "MakeCredential", &m, []any{req}, pin); err != nil {
+		return nil, c.wrongPIN(ctx, err)
+	}
+	a := &answer{in: m}
+	return &Registration{get[[]byte](a, "credentialId", true), get[[]byte](a, "authData", true),
+		get[[]byte](a, "attestationObject", true), get[[]byte](a, "publicKey", true)}, a.err
+}
+
+// GetAssertion signs. A refused PIN returns WrongPIN.
+func (c *Client) GetAssertion(ctx context.Context, r GetAssertionRequest, pin string) (*Assertion, error) {
+	req := map[string]any{"rpId": r.RPID, "clientDataHash": r.ClientDataHash, "credentialId": r.CredentialID}
+	var m map[string]dbus.Variant
+	if err := c.CallWithPINs(ctx, "GetAssertion", &m, []any{req}, pin); err != nil {
+		return nil, c.wrongPIN(ctx, err)
+	}
+	a := &answer{in: m}
+	return &Assertion{get[[]byte](a, "credentialId", true), get[[]byte](a, "authData", true),
+		get[[]byte](a, "signature", true), get[[]byte](a, "userHandle", false)}, a.err
+}
+
+// wrongPIN turns the service's answer to a wrong PIN into WrongPIN, with the
+// attempts left.
+func (c *Client) wrongPIN(ctx context.Context, err error) error {
+	if ErrorName(err) != "PinInvalid" {
+		return err
+	}
+	info, ierr := c.Info(ctx)
+	if ierr != nil {
+		return WrongPIN{Left: -1}
+	}
+	return WrongPIN{Left: int(info.TriesLeft)}
+}
+
+// SetPIN sets the first PIN.
+func (c *Client) SetPIN(ctx context.Context, pin string) error {
+	return c.CallWithPINs(ctx, "SetPIN", nil, nil, pin)
+}
+
+// ChangePIN replaces the PIN.
+func (c *Client) ChangePIN(ctx context.Context, oldPIN, newPIN string) error {
+	return c.CallWithPINs(ctx, "ChangePIN", nil, nil, oldPIN, newPIN)
+}
+
+// List returns all the caller's passkeys.
+func (c *Client) List(ctx context.Context) ([]Credential, error) {
+	var list []map[string]dbus.Variant
+	if err := c.Call(ctx, "ListCredentials", &list); err != nil {
+		return nil, err
+	}
+	out := make([]Credential, len(list))
+	a := &answer{}
+	for i, m := range list {
+		a.in = m
+		out[i] = Credential{get[[]byte](a, "credentialId", true), get[string](a, "rpId", true),
+			get[string](a, "userName", true), get[string](a, "userDisplayName", true),
+			time.Unix(get[int64](a, "created", true), 0)}
+	}
+	return out, a.err
+}
+
+// Unblock allows PIN entry again for a user after too many wrong PINs.
+func (c *Client) Unblock(ctx context.Context, uid uint32) error {
+	return c.Call(ctx, "Unblock", nil, uid)
 }

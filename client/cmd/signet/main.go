@@ -16,7 +16,6 @@ import (
 	"os/signal"
 	"os/user"
 	"strconv"
-	"time"
 
 	"davidanastasov.com/signet/dbusapi"
 	"github.com/godbus/dbus/v5"
@@ -90,13 +89,13 @@ func run(ctx context.Context, args []string) error {
 }
 
 func (a *app) status(ctx context.Context) error {
-	var info map[string]dbus.Variant
-	if err := a.c.Call(ctx, "GetInfo", &info); err != nil {
+	info, err := a.c.Info(ctx)
+	if err != nil {
 		return err
 	}
-	fmt.Printf("PIN set:            %v\n", info["pinSet"].Value())
-	fmt.Printf("blocked:            %v\n", info["blocked"].Value())
-	fmt.Printf("wrong PINs allowed: %v\n", info["triesLeft"].Value())
+	fmt.Printf("PIN set:            %v\n", info.PINSet)
+	fmt.Printf("blocked:            %v\n", info.Blocked)
+	fmt.Printf("wrong PINs allowed: %v\n", info.TriesLeft)
 	return nil
 }
 
@@ -111,7 +110,7 @@ func (a *app) pin(ctx context.Context, what string) error {
 		if err != nil {
 			return err
 		}
-		return a.c.CallWithPINs(ctx, "SetPIN", nil, nil, pin)
+		return a.c.SetPIN(ctx, pin)
 	case "change":
 		old, err := dialogs.AskPIN(ctx, prompt.Dialog{Description: "Enter your current PIN."})
 		if err != nil {
@@ -121,48 +120,23 @@ func (a *app) pin(ctx context.Context, what string) error {
 		if err != nil {
 			return err
 		}
-		return a.c.CallWithPINs(ctx, "ChangePIN", nil, nil, old, pin)
+		return a.c.ChangePIN(ctx, old, pin)
 	}
 	return errors.New("use: pin set or pin change")
 }
 
 func (a *app) list(ctx context.Context) error {
-	var list []map[string]dbus.Variant
-	if err := a.c.Call(ctx, "ListCredentials", &list); err != nil {
+	list, err := a.c.List(ctx)
+	if err != nil {
 		return err
 	}
 	for _, c := range list {
-		created, _ := c["created"].Value().(int64)
-		id, _ := c["credentialId"].Value().([]byte)
-		fmt.Printf("%s  %v  %v  %s\n", time.Unix(created, 0).Format("2006-01-02"),
-			c["rpId"].Value(), c["userName"].Value(), b64.EncodeToString(id))
+		fmt.Printf("%s  %v  %v  %s\n", c.Created.Format("2006-01-02"), c.RPID, c.UserName, b64.EncodeToString(c.CredentialID))
 	}
 	return nil
 }
 
 var b64 = base64.RawURLEncoding
-
-// verify asks for the PIN until the service accepts it.
-func (a *app) verify(ctx context.Context, c prompt.Ceremony, call func(pin string) error) error {
-	dialogs, err := a.dialogs()
-	if err != nil {
-		return err
-	}
-	return prompt.Verify(ctx, dialogs, c, func(pin string) error {
-		err := call(pin)
-		if dbusapi.ErrorName(err) != "PinInvalid" {
-			return err
-		}
-		var info map[string]dbus.Variant
-		left := -1
-		if a.c.Call(ctx, "GetInfo", &info) == nil {
-			if n, ok := info["triesLeft"].Value().(uint32); ok {
-				left = int(n)
-			}
-		}
-		return prompt.WrongPIN{Left: left}
-	})
-}
 
 func (a *app) create(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("create", flag.ContinueOnError)
@@ -173,21 +147,23 @@ func (a *app) create(ctx context.Context, args []string) error {
 	if flags.NArg() != 2 {
 		return errors.New("use: create [-rk] RPID USER")
 	}
-	request := map[string]any{
-		"rpId": flags.Arg(0), "clientDataHash": make([]byte, 32),
-		"userId": []byte(flags.Arg(1)), "userName": flags.Arg(1),
-		"residentKey": *resident, "algorithms": []int64{-7}, // ES256
+	dialogs, err := a.dialogs()
+	if err != nil {
+		return err
 	}
-	var out map[string]dbus.Variant
-	err := a.verify(ctx, prompt.Ceremony{Register: true, RPID: flags.Arg(0), Account: flags.Arg(1)}, func(pin string) error {
-		return a.c.CallWithPINs(ctx, "MakeCredential", &out, []any{request}, pin)
+	request := dbusapi.MakeCredentialRequest{
+		RPID: flags.Arg(0), ClientDataHash: make([]byte, 32), UserID: []byte(flags.Arg(1)), UserName: flags.Arg(1),
+		ResidentKey: *resident, Algorithms: []int64{-7}, // ES256
+	}
+	var reg *dbusapi.Registration
+	err = prompt.Verify(ctx, dialogs, prompt.Ceremony{Register: true, RPID: flags.Arg(0), Account: flags.Arg(1)}, func(pin string) (err error) {
+		reg, err = a.c.MakeCredential(ctx, request, pin)
+		return err
 	})
 	if err != nil {
 		return err
 	}
-	id, _ := out["credentialId"].Value().([]byte)
-	pub, _ := out["publicKey"].Value().([]byte)
-	fmt.Printf("id:     %s\npubkey: %s\n", b64.EncodeToString(id), b64.EncodeToString(pub))
+	fmt.Printf("id:     %s\npubkey: %s\n", b64.EncodeToString(reg.CredentialID), b64.EncodeToString(reg.PublicKey))
 	return nil
 }
 
@@ -201,44 +177,39 @@ func (a *app) sign(ctx context.Context, args []string) error {
 		}
 		allow = append(allow, id)
 	}
-	var found []map[string]dbus.Variant
-	if err := a.c.Call(ctx, "FindCredentials", &found, rpID, allow); err != nil {
+	found, err := a.c.Find(ctx, rpID, allow)
+	if err != nil {
 		return err
 	}
 	if len(found) == 0 {
 		return errors.New("no passkey for this site")
 	}
-	choice := 0
 	names := make([]string, len(found))
 	for i, f := range found {
-		names[i], _ = f["account"].Value().(string)
+		names[i] = f.Name
 	}
-	if len(found) > 1 {
-		dialogs, err := a.dialogs()
-		if err != nil {
-			return err
-		}
-		if choice, err = prompt.Choose(ctx, dialogs, rpID, names); err != nil {
-			return err
-		}
+	dialogs, err := a.dialogs()
+	if err != nil {
+		return err
+	}
+	choice, err := prompt.Choose(ctx, dialogs, rpID, names)
+	if err != nil {
+		return err
 	}
 	var hash [32]byte
 	if _, err := rand.Read(hash[:]); err != nil {
 		return err
 	}
-	request := map[string]any{"rpId": rpID, "clientDataHash": hash[:], "credentialId": found[choice]["credentialId"].Value()}
-	var out map[string]dbus.Variant
-	err := a.verify(ctx, prompt.Ceremony{RPID: rpID, Account: names[choice]}, func(pin string) error {
-		return a.c.CallWithPINs(ctx, "GetAssertion", &out, []any{request}, pin)
+	request := dbusapi.GetAssertionRequest{RPID: rpID, ClientDataHash: hash[:], CredentialID: found[choice].CredentialID}
+	var got *dbusapi.Assertion
+	err = prompt.Verify(ctx, dialogs, prompt.Ceremony{RPID: rpID, Account: names[choice]}, func(pin string) (err error) {
+		got, err = a.c.GetAssertion(ctx, request, pin)
+		return err
 	})
 	if err != nil {
 		return err
 	}
-	id, _ := out["credentialId"].Value().([]byte)
-	authData, _ := out["authData"].Value().([]byte)
-	signature, _ := out["signature"].Value().([]byte)
-	userHandle, _ := out["userHandle"].Value().([]byte)
-	fmt.Printf("id:        %s\nuser:      %s\nsignature: %s\n", b64.EncodeToString(id), userHandle, b64.EncodeToString(signature))
+	fmt.Printf("id:        %s\nuser:      %s\nsignature: %s\n", b64.EncodeToString(got.CredentialID), got.UserHandle, b64.EncodeToString(got.Signature))
 	if len(args) < 3 {
 		return nil
 	}
@@ -251,8 +222,8 @@ func (a *app) sign(ctx context.Context, args []string) error {
 		return err
 	}
 	pub, ok := key.(*ecdsa.PublicKey)
-	digest := sha256.Sum256(append(authData, hash[:]...))
-	if !ok || !ecdsa.VerifyASN1(pub, digest[:], signature) {
+	digest := sha256.Sum256(append(got.AuthData, hash[:]...))
+	if !ok || !ecdsa.VerifyASN1(pub, digest[:], got.Signature) {
 		return errors.New("signature does NOT verify")
 	}
 	fmt.Println("signature verifies")
@@ -270,5 +241,5 @@ func (a *app) unblock(ctx context.Context, name string) error {
 			return err
 		}
 	}
-	return a.c.Call(ctx, "Unblock", nil, uint32(uid))
+	return a.c.Unblock(ctx, uint32(uid))
 }
