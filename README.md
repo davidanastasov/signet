@@ -1,0 +1,61 @@
+# Signet
+
+A passkey platform authenticator for Linux, backed by the TPM. Websites see it as the built-in authenticator, like
+Windows Hello or Touch ID. Each passkey is a key wrapped by the TPM, which refuses to sign without your PIN or for
+another site. A system service (`signetd`) holds the keys. A browser extension with a native messaging host
+(`signet-host`) connects Chromium-based browsers and Firefox to it, and a CLI (`signet`) manages the PIN and passkeys.
+
+## Install
+
+Requirements:
+- Linux with a TPM 2.0, systemd and D-Bus. The service finds the TPM by itself; on a machine with several, set
+  `TPM_PATH` (see [the overview](docs/overview.md#build-test-install)).
+- Go 1.27 or newer.
+- A graphical pinentry (`pinentry-gnome3`, `pinentry-qt` or `pinentry-gtk`).
+
+```sh
+make build
+make install                    # the service and both programs; asks for sudo
+make -C client install-host     # tells your browsers where the native host is
+signet pin set
+```
+
+Then load the extension:
+- **Chromium, Brave, Chrome:** open `chrome://extensions`, turn on developer mode, then use "Load unpacked" on
+  `client/build/webext/chromium`.
+- **Firefox:** open `about:debugging`, choose "This Firefox", then "Load Temporary Add-on" and select
+  `client/build/webext/firefox/manifest.json`. A temporary add-on lasts until Firefox restarts.
+
+`signet status` shows the PIN state and `signet list` shows your passkeys.
+
+Anyone who can open the TPM device directly gets around the service's checks. For the protection to hold, the
+logged-in user must not have that access: see [Machine setup](docs/overview.md#machine-setup).
+
+## Programs
+
+| Program | What it is | Who starts it |
+| --- | --- | --- |
+| `signetd` | The system service: holds the keys, talks to the TPM | D-Bus, on the first call; it exits when idle |
+| `signet-host` | The native messaging host: carries requests between the extension and the service, shows the PIN dialog | The browser |
+| `signet` | The command line tool | You |
+
+`signet` commands. All of them run as your own user except `unblock`:
+
+| Command | What it does | Needs |
+| --- | --- | --- |
+| `signet status` | Shows whether a PIN is set, whether it is blocked, and the attempts left | user |
+| `signet pin set` | Sets your PIN (once, before the first passkey) | user |
+| `signet pin change` | Changes your PIN; your passkeys keep working | user |
+| `signet list` | Lists your passkeys: date, site, account, credential ID | user |
+| `signet create [-rk] RPID USER` | Creates a test credential for a site ID (`-rk`: discoverable) | user |
+| `signet sign RPID [ID [PUBKEY]]` | Signs in with a test credential and checks the signature | user |
+| `sudo signet unblock USER` | Allows PIN entry again for USER (a name or user ID) after 8 wrong PINs in a row | root |
+
+Each user has their own PIN and passkeys; one user cannot see or use another's. Of the make targets, `make install`
+asks for sudo, and `make build` and `make -C client install-host` run as your user.
+
+## More
+
+- [docs/overview.md](docs/overview.md): the pieces, how a login works, the repository layout, all make targets.
+- [docs/design.md](docs/design.md): the design decisions and their reasons, limitations, comparison with other approaches.
+- [docs/integrations.md](docs/integrations.md): the browser path, the D-Bus interface, the credentialsd plan.
