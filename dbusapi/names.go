@@ -11,12 +11,12 @@ import (
 
 // Names on the bus.
 const (
-	Name      = "io.github.davidanastasov.TpmPasskey1"
+	Name      = "com.davidanastasov.Signet1"
 	Interface = Name
-	Path      = dbus.ObjectPath("/io/github/davidanastasov/TpmPasskey1")
+	Path      = dbus.ObjectPath("/com/davidanastasov/Signet1")
 
 	ErrorPrefix = Name + ".Error."
 )
 
-//go:embed io.github.davidanastasov.TpmPasskey1.xml
+//go:embed com.davidanastasov.Signet1.xml
 var Introspection string // the interface, as the service serves it

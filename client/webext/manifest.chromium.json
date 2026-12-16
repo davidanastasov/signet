@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "TPM passkeys",
+  "name": "Signet",
   "version": "0.1.0",
   "description": "Passkeys kept in this computer's TPM.",
   "permissions": [

@@ -46,7 +46,7 @@ func build(t *testing.T, pkg string) string {
 // env is what programs need to find the test bus and TPM instead of the real ones.
 func (d *deployment) env(extra ...string) []string {
 	return append(os.Environ(), append([]string{
-		"DBUS_SYSTEM_BUS_ADDRESS=" + d.bus, "TPM_PATH=" + d.sw.Path, "TPM_PASSKEY_STATE=" + d.state,
+		"DBUS_SYSTEM_BUS_ADDRESS=" + d.bus, "TPM_PATH=" + d.sw.Path, "SIGNET_STATE=" + d.state,
 	}, extra...)...)
 }
 
@@ -57,7 +57,7 @@ func deploy(t *testing.T, args ...string) *deployment {
 	if len(args) == 0 {
 		args = []string{"-idle", "0"}
 	}
-	d.daemon = exec.Command(build(t, "../cmd/tpm-passkeyd"), args...)
+	d.daemon = exec.Command(build(t, "../cmd/signetd"), args...)
 	d.daemon.Env = d.env()
 	d.daemon.Stdout, d.daemon.Stderr = d.log, d.log
 	if err := d.daemon.Start(); err != nil {

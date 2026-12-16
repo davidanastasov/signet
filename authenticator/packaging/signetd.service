@@ -1,16 +1,16 @@
 # System service, installed by packaging/install.sh. D-Bus starts it on the
 # first call (packaging/dbus/*.service) and it exits after a minute without calls.
 [Unit]
-Description=TPM passkey service
+Description=Signet passkey service
 
 [Service]
 Type=dbus
-BusName=io.github.davidanastasov.TpmPasskey1
-ExecStart=/usr/local/bin/tpm-passkeyd
-User=tpm-passkey
-Group=tpm-passkey
+BusName=com.davidanastasov.Signet1
+ExecStart=/usr/local/bin/signetd
+User=signet
+Group=signet
 SupplementaryGroups=tss
-StateDirectory=tpm-passkey
+StateDirectory=signet
 StateDirectoryMode=0700
 UMask=0077
 

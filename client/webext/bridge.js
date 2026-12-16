@@ -5,7 +5,7 @@ const ports = new Map();
 
 window.addEventListener("message", (event) => {
   if (event.source !== window || event.origin !== window.origin) return;
-  const { tpmPasskey: type, id, command, options } = event.data ?? {};
+  const { signet: type, id, command, options } = event.data ?? {};
   if (typeof id !== "string") return;
   if (type === "cancel") {
     ports.get(id)?.disconnect();
@@ -16,7 +16,7 @@ window.addEventListener("message", (event) => {
   let port;
   const finish = (answer) => {
     if (!ports.delete(id)) return; // answered or cancelled already
-    window.postMessage({ tpmPasskey: "response", id, answer }, window.origin);
+    window.postMessage({ signet: "response", id, answer }, window.origin);
     port?.disconnect();
   };
   const unavailable = { error: { name: "NotAllowedError", message: "The passkey service is not available.", fallback: true } };

@@ -96,11 +96,11 @@ func TestCLI(t *testing.T) {
 	program, _ := fakes.Pinentry(t, dir, pin, pin)
 	cli := func(args ...string) string {
 		t.Helper()
-		cmd := exec.Command(build(t, "../cmd/tpm-passkey"), args...)
-		cmd.Env = d.env("TPM_PASSKEY_PINENTRY=" + program)
+		cmd := exec.Command(build(t, "../cmd/signet"), args...)
+		cmd.Env = d.env("SIGNET_PINENTRY=" + program)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			t.Fatalf("tpm-passkey %v: %v\n%s", args, err, out)
+			t.Fatalf("signet %v: %v\n%s", args, err, out)
 		}
 		return string(out)
 	}
@@ -130,8 +130,8 @@ func TestAttackRunsNativeHost(t *testing.T) {
 	if err := d.call("MakeCredential", &made, []any{makeRequest()}, pin); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(build(t, "../cmd/tpm-passkey-host"))
-	cmd.Env = d.env("TPM_PASSKEY_PINENTRY=" + program)
+	cmd := exec.Command(build(t, "../cmd/signet-host"))
+	cmd.Env = d.env("SIGNET_PINENTRY=" + program)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)

@@ -14,8 +14,9 @@ lint:
 
 # The two programs, for every user; asks for the sudo password.
 install: build
-	sudo install -m755 build/tpm-passkey build/tpm-passkey-host /usr/local/bin/
+	sudo install -m755 build/signet build/signet-host /usr/local/bin/
+	sudo rm -f /usr/local/bin/tpm-passkey /usr/local/bin/tpm-passkey-host
 
 # Tells this user's browsers where the native host is.
 install-host:
-	./install-host.sh /usr/local/bin/tpm-passkey-host
+	./install-host.sh /usr/local/bin/signet-host

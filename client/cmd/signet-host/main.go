@@ -1,4 +1,4 @@
-// Command tpm-passkey-host is started by the browser for each request from the
+// Command signet-host is started by the browser for each request from the
 // extension (native messaging).
 package main
 
@@ -18,7 +18,7 @@ func main() {
 	// The PIN passes through this process: no core dumps, and no ptrace or
 	// memory access by other processes of the same user.
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
-		fmt.Fprintln(os.Stderr, "tpm-passkey-host:", err)
+		fmt.Fprintln(os.Stderr, "signet-host:", err)
 		os.Exit(1)
 	}
 	h := nativehost.Host{
@@ -26,7 +26,7 @@ func main() {
 		Dialogs: prompt.FindPinentry,
 	}
 	if err := h.Serve(context.Background(), os.Stdin, os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, "tpm-passkey-host:", err)
+		fmt.Fprintln(os.Stderr, "signet-host:", err)
 		os.Exit(1)
 	}
 }

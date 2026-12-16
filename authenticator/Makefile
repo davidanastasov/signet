@@ -20,14 +20,14 @@ swtpm-stop:
 	@scripts/swtpm.sh stop
 
 # The daemon on the software TPM and a private bus that stands in for the system
-# bus, for trying things by hand. Point tpm-passkey at it with the printed export.
+# bus, for trying things by hand. Point signet at it with the printed export.
 # The real TPM is only used by the installed service (make install).
 run: build
 	@case "$$TPM_PATH" in /dev/*) echo "make run uses the software TPM; use make install for the real one" >&2; exit 1;; esac; \
 	scripts/swtpm.sh start >/dev/null; \
 	bus=$$(dbus-daemon --config-file=../dbusapi/dbustest/bus.conf --fork --print-address); \
 	echo "export DBUS_SYSTEM_BUS_ADDRESS='$$bus'"; \
-	DBUS_SYSTEM_BUS_ADDRESS=$$bus TPM_PASSKEY_STATE=$(CURDIR)/.cache/state exec build/tpm-passkeyd -idle 0
+	DBUS_SYSTEM_BUS_ADDRESS=$$bus SIGNET_STATE=$(CURDIR)/.cache/state exec build/signetd -idle 0
 
 # Installs the system service; asks for the sudo password.
 install: build

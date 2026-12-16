@@ -110,7 +110,7 @@ func TestFindPinentrySkipsBroken(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "pinentry-gnome3"), []byte(broken), 0o700); err != nil { //nolint:gosec // has to be executable
 		t.Fatal(err)
 	}
-	t.Setenv("TPM_PASSKEY_PINENTRY", "")
+	t.Setenv("SIGNET_PINENTRY", "")
 	t.Setenv("XDG_CURRENT_DESKTOP", "KDE")
 	t.Setenv("PATH", dir)
 	_, err := prompt.FindPinentry()

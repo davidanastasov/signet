@@ -1,4 +1,4 @@
-// Command tpm-passkey sets the PIN and tries the authenticator by hand. It is a
+// Command signet sets the PIN and tries the authenticator by hand. It is a
 // client of the service and touches neither the TPM nor the state itself.
 package main
 
@@ -26,19 +26,19 @@ import (
 )
 
 const usage = `usage:
-  tpm-passkey status                      PIN state
-  tpm-passkey pin set|change              set or change the PIN
-  tpm-passkey list                        your passkeys
-  tpm-passkey create [-rk] RPID USER      create a credential
-  tpm-passkey sign RPID [ID [PUBKEY]]     sign in, and check the signature
-  tpm-passkey unblock USER                (root) allow PIN entry again after too many wrong PINs
+  signet status                      PIN state
+  signet pin set|change              set or change the PIN
+  signet list                        your passkeys
+  signet create [-rk] RPID USER      create a credential
+  signet sign RPID [ID [PUBKEY]]     sign in, and check the signature
+  signet unblock USER                (root) allow PIN entry again after too many wrong PINs
 `
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "tpm-passkey:", err)
+		fmt.Fprintln(os.Stderr, "signet:", err)
 		os.Exit(1)
 	}
 }

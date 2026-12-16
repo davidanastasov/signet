@@ -165,7 +165,7 @@ done
 // Sets everything up, calls fn, and tears everything down.
 // The TPM is a throwaway software one unless tpm names another.
 export async function deploy(name, fn, tpm) {
-  const home = mkdtempSync(join(tmpdir(), `tpm-passkey-${name}-`));
+  const home = mkdtempSync(join(tmpdir(), `signet-${name}-`));
   let browser;
   try {
     const bin = join(home, "bin");
@@ -183,14 +183,14 @@ export async function deploy(name, fn, tpm) {
     const env = {
       PATH: process.env.PATH, LANG: process.env.LANG ?? "C.UTF-8", HOME: home, XDG_RUNTIME_DIR: home,
       DBUS_SESSION_BUS_ADDRESS: bus, DBUS_SYSTEM_BUS_ADDRESS: bus, TPM_PATH: tpm ?? `unix:${sock}`,
-      TPM_PASSKEY_STATE: join(home, "state"), TPM_PASSKEY_PINENTRY: pinentry(home), MOZ_HEADLESS: "1",
+      SIGNET_STATE: join(home, "state"), SIGNET_PINENTRY: pinentry(home), MOZ_HEADLESS: "1",
     };
     const answers = (...list) => writeFileSync(join(home, "answers"), list.join("\n") + "\n");
-    const daemon = start(join(bin, "tpm-passkeyd"), ["-idle", "0"], { env });
+    const daemon = start(join(bin, "signetd"), ["-idle", "0"], { env });
     await until("daemon", () => daemon.log.includes("ready"));
     answers(pin, pin);
-    execFileSync(join(bin, "tpm-passkey"), ["pin", "set"], { env });
-    execFileSync(join(root, "client/install-host.sh"), [join(bin, "tpm-passkey-host")], { env });
+    execFileSync(join(bin, "signet"), ["pin", "set"], { env });
+    execFileSync(join(root, "client/install-host.sh"), [join(bin, "signet-host")], { env });
     browser = await browsers[name](home, env);
     // Opens a page and returns a function that runs code in it.
     const open = async (url) => {
@@ -203,7 +203,7 @@ export async function deploy(name, fn, tpm) {
     };
     await fn({ home, env, bin, daemon, answers, open, browser });
   } catch (e) {
-    if (children.length) console.error(children.map((c) => c.log).filter((l) => l?.includes("tpm-passkey")).join("\n"));
+    if (children.length) console.error(children.map((c) => c.log).filter((l) => l?.includes("signet")).join("\n"));
     throw e;
   } finally {
     browser?.close();

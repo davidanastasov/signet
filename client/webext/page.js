@@ -23,7 +23,7 @@
 
   const waiting = new Map();
   window.addEventListener("message", (event) => {
-    if (event.source !== window || event.data?.tpmPasskey !== "response") return;
+    if (event.source !== window || event.data?.signet !== "response") return;
     const done = waiting.get(event.data.id);
     waiting.delete(event.data.id);
     done?.(event.data.answer);
@@ -32,7 +32,7 @@
   function ask(command, options, signal) {
     return new Promise((resolve, reject) => {
       const id = crypto.randomUUID();
-      const post = (type, extra) => window.postMessage({ tpmPasskey: type, id, ...extra }, window.origin);
+      const post = (type, extra) => window.postMessage({ signet: type, id, ...extra }, window.origin);
       const abort = () => {
         waiting.delete(id);
         post("cancel");

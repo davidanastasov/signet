@@ -38,8 +38,8 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   // A page that talks to the bridge itself cannot choose its origin.
   const forged = await attempt(`new Promise((resolve) => {
     const id = "forged";
-    addEventListener("message", (e) => e.data.tpmPasskey === "response" && e.data.id === id && resolve(e.data.answer.error.name));
-    postMessage({tpmPasskey: "request", id, command: "get", origin: "https://example.com", options: {challenge: "AAAA", rpId: "example.com"}});
+    addEventListener("message", (e) => e.data.signet === "response" && e.data.id === id && resolve(e.data.answer.error.name));
+    postMessage({signet: "request", id, command: "get", origin: "https://example.com", options: {challenge: "AAAA", rpId: "example.com"}});
   })`);
   assert.equal(forged, "SecurityError");
   console.log(`${name}: ok: forged origin refused`);

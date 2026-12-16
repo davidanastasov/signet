@@ -64,15 +64,15 @@ func Open(dir string) (*Store, error) {
 }
 
 // Root is the folder holding every user's state: systemd's StateDirectory, or
-// TPM_PASSKEY_STATE.
+// SIGNET_STATE.
 func Root() (string, error) {
 	if dir, _, _ := strings.Cut(os.Getenv("STATE_DIRECTORY"), ":"); filepath.IsAbs(dir) {
 		return dir, nil
 	}
-	if dir := os.Getenv("TPM_PASSKEY_STATE"); filepath.IsAbs(dir) {
+	if dir := os.Getenv("SIGNET_STATE"); filepath.IsAbs(dir) {
 		return dir, nil
 	}
-	return "", errors.New("no state folder: run under systemd (StateDirectory=) or set TPM_PASSKEY_STATE to an absolute path")
+	return "", errors.New("no state folder: run under systemd (StateDirectory=) or set SIGNET_STATE to an absolute path")
 }
 
 // ForUser opens the state of one user, in its own folder under root.

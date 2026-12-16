@@ -1,4 +1,4 @@
-// Command tpm-passkeyd is the D-Bus service. It runs as its own system user on
+// Command signetd is the D-Bus service. It runs as its own system user on
 // the system bus, started by D-Bus when needed, and exits when idle.
 package main
 
@@ -24,7 +24,7 @@ func main() {
 	idle := flag.Duration("idle", time.Minute, "exit after this long without calls (0: never)")
 	flag.Parse()
 	if err := run(*idle); err != nil {
-		fmt.Fprintln(os.Stderr, "tpm-passkeyd:", err)
+		fmt.Fprintln(os.Stderr, "signetd:", err)
 		os.Exit(1)
 	}
 }

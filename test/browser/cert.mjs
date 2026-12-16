@@ -9,7 +9,7 @@ import { join } from "node:path";
 import assert from "node:assert/strict";
 import { deploy, main, pin } from "./lib.mjs";
 
-const dir = mkdtempSync(join(tmpdir(), "tpm-passkey-cert-"));
+const dir = mkdtempSync(join(tmpdir(), "signet-cert-"));
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
   "-addext", "subjectAltName=DNS:localhost", "-keyout", join(dir, "key"), "-out", join(dir, "cert")], { stdio: "ignore" });
 const server = https.createServer({ key: readFileSync(join(dir, "key")), cert: readFileSync(join(dir, "cert")) }, (_, res) => {

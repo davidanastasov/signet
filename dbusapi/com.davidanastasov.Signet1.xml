@@ -1,13 +1,13 @@
 <!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
 <!-- This file is the contract. The service serves it as is; clients, also
      non-Go ones, can generate code from it (for example zbus-xmlgen for Rust). -->
-<node name="/io/github/davidanastasov/TpmPasskey1">
+<node name="/com/davidanastasov/Signet1">
   <interface name="org.freedesktop.DBus.Introspectable">
     <method name="Introspect">
       <arg name="out" type="s" direction="out"></arg>
     </method>
   </interface>
-  <interface name="io.github.davidanastasov.TpmPasskey1">
+  <interface name="com.davidanastasov.Signet1">
     <method name="GetInfo">
       <arg name="info" type="a{sv}" direction="out"></arg>
     </method>

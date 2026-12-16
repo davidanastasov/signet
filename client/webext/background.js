@@ -70,7 +70,7 @@ api.runtime.onConnect.addListener((page) => {
     if (asksUser && !(await connectionTrusted(origin, sender.tab.id))) {
       return fail("NotAllowedError", "The connection to this site is not trusted.", true);
     }
-    const host = api.runtime.connectNative("io.github.davidanastasov.tpm_passkey");
+    const host = api.runtime.connectNative("com.davidanastasov.signet");
     let answered = false;
     host.onMessage.addListener((answer) => {
       answered = true;

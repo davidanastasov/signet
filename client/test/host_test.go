@@ -23,8 +23,8 @@ import (
 // returns its answer. Stdin stays open until the answer: closing it cancels.
 func runHost(t *testing.T, d *deployment, pinentry, msg string) []byte {
 	t.Helper()
-	cmd := exec.Command(build(t, "../cmd/tpm-passkey-host"))
-	cmd.Env = d.env("TPM_PASSKEY_PINENTRY=" + pinentry)
+	cmd := exec.Command(build(t, "../cmd/signet-host"))
+	cmd.Env = d.env("SIGNET_PINENTRY=" + pinentry)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
