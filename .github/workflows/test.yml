@@ -1,0 +1,24 @@
+name: test
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: dbusapi/go.mod
+          cache-dependency-path: "**/go.sum"
+
+      # Tests run their own software TPMs and private buses: no real TPM is used.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends swtpm dbus-daemon
+      
+      - run: make build
+      
+      - run: make test
