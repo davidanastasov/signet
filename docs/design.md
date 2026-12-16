@@ -1,0 +1,350 @@
+# Signet: design
+
+The technical decisions, each with its reason, the threats the tests cover, the limits that still apply, and a
+comparison with other approaches. Start with [overview.md](overview.md) for the structure. Integration plans are in
+[integrations.md](integrations.md).
+
+## Goals
+
+1. A key cannot leave the machine: the TPM creates it and wraps it for itself.
+2. A key cannot sign without the PIN, whatever software runs on the machine later. The TPM enforces this, not our code.
+3. The TPM, not software, limits PIN guessing.
+4. A key works for one site only.
+5. Websites see a built-in authenticator (attachment `platform`, transport `internal`), not an external USB key.
+6. Programs of the user cannot reach the TPM, the state, or each other's PIN.
+
+## Key wrapping and policy
+
+Code: `authenticator/internal/tpm/tpm.go`.
+
+```
+owner seed --> SRK (ECC P-256, recreated per operation, never stored)
+                 |-- PIN object: keyed-hash object, auth value derived from the PIN, dictionary-attack protected
+                 `-- signing key, one per passkey:
+                       policy = PolicySecret(PIN object, policyRef = SHA-256(rpID))
+```
+
+- The storage root key (SRK) is the standard ECC template. The TPM derives the same key from its owner seed every
+  time, so `CreatePrimary` recreates it for each operation. Nothing is made persistent and no NV index is written.
+  Each blob (PIN object, signing key) is useless on another TPM, and the TPM rejects a modified blob.
+- A signing key is `FixedTPM`, `FixedParent`, `SensitiveDataOrigin`, `NoDA`, with `UserWithAuth` off and
+  `AdminWithPolicy` on. It has no auth value, so only its policy can authorize it.
+- The policy is `PolicySecret` on the PIN object with `policyRef = SHA-256(rpID)`. To sign, one policy session proves
+  the PIN object's auth value (an HMAC session) and the RP ID hash, then signs. The TPM refuses if the PIN is wrong,
+  if the RP ID differs, or if the key belongs to another PIN object (the policy contains the PIN object's name).
+  A process that bypasses `signetd` and talks to the TPM gains nothing without the PIN.
+- The TPM resets a policy session when it is used, so one PIN proof gives exactly one signature.
+- Sessions are salted with the SRK, so a probe on the TPM bus sees neither the auth value nor the digest. The SRK's
+  name is stored with the PIN object and checked on every use: a different TPM, or something in between after setup,
+  gives `ErrDifferentTPM`.
+- The SRK is `NoDA`, so a lockout caused by PIN failures does not block operations that need no PIN, such as creating
+  a key.
+- The TPM does not read what it signs; it sees a digest. The policy binds the key to the RP ID, but the digest being
+  one for that site is up to the callers (client: origin and RP ID checks; service: authenticator data built from the
+  RP ID). The binding is a second layer: if a bug picked another site's key, the TPM would refuse.
+- Every operation opens the TPM, runs, flushes every handle and session, and closes. go-tpm's one-shot sessions stay
+  open in the TPM when their command fails, so `withSession` owns session lifetimes.
+- `/dev/tpm0` is refused. Only `/dev/tpmrmN` (the kernel resource manager) is used, so our handles are isolated from
+  other TPM users and cleaned up on close.
+
+Why not check the PIN in software and then use a free key: that is a verification the TPM never sees. Any process
+that can open the TPM skips the check. Here the check is the TPM's own authorization.
+
+## PIN object, derivation and dictionary-attack protection
+
+Code: `authenticator/internal/verify/vault.go`.
+
+- Auth value: `hex(PBKDF2-HMAC-SHA256(PIN, 16 random bytes, 100000 rounds, 16 bytes))`, 32 ASCII bytes. The TPM compares
+  it and counts failures; software only derives it. PBKDF2 only slows recovery of the PIN itself from a TPM that was
+  broken open. The TPM's limit is what stops guessing.
+- Hex, because go-tpm 0.9.8 cuts the HMAC key at any zero byte (it should only strip trailing ones), so a value with a
+  zero byte can never verify. A random 32-byte value would be hit about 12% of the time. `checkAuth` rejects such values
+  (`TestAuthWithZeroBytesIsRejected`), and hex keeps 128 bits.
+- PIN rules: valid UTF-8, at least 6 characters, at most 63 bytes (as in CTAP). The TPM limits guessing, so a short PIN
+  is acceptable, but its counter forgives failures over time, so not too short.
+- The PIN object has `NoDA` off: the TPM counts wrong PINs, locks out at its maximum, and forgives one failure per
+  recovery interval. The count survives a daemon restart and a reboot (`TestWrongPINCountsAndLocksOut`,
+  `TestLockoutSurvivesDaemonRestart`).
+- The PIN object holds 32 random bytes that are never used. `CheckPIN` is an `Unseal` with the HMAC session, which only
+  succeeds with the right auth value.
+- `ChangePIN` re-wraps the object with `ObjectChangeAuth`. Its public area, and so its name and every key policy, stay
+  the same, so existing passkeys keep working (`TestChangePINKeepsKeys`).
+- Each user has their own PIN object. A key answers only to the one it was made with.
+
+Two limits exist: the TPM's lockout, shared by the whole machine (disk unlocking with a TPM PIN uses it too), and the
+per-user limit below.
+
+## Per-user limit of 8 wrong PINs
+
+Any program of a user can send PIN guesses to the service without a dialog. The TPM's lockout still applies but is
+shared. So the service counts wrong PINs in a row per user in that user's state file (`MaxFailures = 8`, as on FIDO
+security keys) and refuses with `Blocked` before touching the TPM. A right PIN resets the count. Only root unblocks
+(`signet unblock USER`, D-Bus `Unblock`). The user cannot edit the count: the file is not theirs. `GetInfo` reports
+`triesLeft` as the smaller of the user's remaining allowance and the TPM's, so a dialog can say "3 attempts left". A
+dialog asks at most 3 times per request, and an empty PIN is never sent.
+
+Two limits, two jobs. The service's limit is policy: per user, root unblocks. The TPM's is a backstop that does not
+depend on our code or the state file (deleting or restoring the file resets the service's count, not the TPM's).
+
+## No verification cache
+
+Every signature needs a PIN entry. Nothing is kept: no PIN, no token, no "recently verified" flag.
+
+- A cached "yes" lets a second, unseen request sign with the user-verified flag set.
+- The TPM needs the PIN-derived value for each signature, so a cache would have to keep the PIN itself.
+- Typing a PIN is quick.
+- CTAP2's PIN protocol is a verification cache by design (a `pinUvAuthToken`), which is why Signet does not speak CTAP2
+  (see [integrations.md](integrations.md#plan-not-built-credentialsd-backend)).
+
+`TestAttackCache` shows a second request without a PIN is refused. A TPM-enforced cache (a `PolicySecret` ticket with
+an expiry) is possible later; it has not been built.
+
+## The service is its own system user
+
+`signetd` runs as the account `signet` (group `tss` for `/dev/tpmrm0`) on the system bus. Reason: if the daemon runs as
+the logged-in user, every program of that user can read the state, put back an old copy, open the TPM and use wrapped
+keys with a learned PIN, reset the TPM's lockout, and get past any caller check. The attacker and the daemon are the
+same user. A separate account draws the line Linux enforces, between user IDs.
+
+| | |
+| --- | --- |
+| Account | `signet`, created by `systemd-sysusers` (`packaging/sysusers.d/signet.conf`) |
+| Bus | system bus. Policy: only `signet` may own the name; every local user may call it (`packaging/dbus/com.davidanastasov.Signet1.conf`) |
+| Start | D-Bus activation through `signetd.service`; exits after 60 s without calls (`-idle`) |
+| State | `/var/lib/signet/<uid>/`, mode 0700, owned by the service (`StateDirectory`) |
+| TPM | only the service and root; the unit allows only `/dev/tpmrm0` (`DevicePolicy=closed`) |
+| Sandbox | no network (`PrivateNetwork`, `AF_UNIX` only), no capabilities, `ProtectSystem=strict`, `ProtectHome`, system-call filter, `MemoryDenyWriteExecute`, no new privileges |
+| Secrets in memory | `MemorySwapMax=0`, `LimitCORE=0`, and `PR_SET_DUMPABLE=0` in the process |
+
+The dialog lives in the clients, because a process running as another user cannot open windows on the user's desktop:
+the Wayland or X11 socket is in `/run/user/<uid>`. The alternative, an agent per session that the service asks (polkit's
+model), adds a program and a registration protocol, and on Linux the agent runs as the same user as any malware, which
+can kill it and register its own. It also fits credentialsd, whose UI collects the PIN and hands it on.
+
+Idle exit: the service releases its bus name first, so a call that arrives meanwhile starts a fresh instance, then waits
+one second for calls on their way. Go cannot wipe strings, and libraries keep their own copies of the PIN (decoders,
+PBKDF2, go-tpm's session code). Ending the process is the only way to be sure they are gone.
+
+Calls are short (one or two TPM operations, about 0.3 s on a laptop TPM), so one mutex serializes all work, as the TPM
+does anyway. There is no `Busy` error and no queue: a second call waits for the first.
+
+## The PIN goes through a pipe
+
+The client creates a pipe, writes the PIN, closes the writing end, and passes the reading end as a D-Bus `h` argument
+(`dbusapi.PINPipe`, `CallWithPINs`). The kernel gives the service its own copy of the descriptor; the bus daemon
+forwards a handle, not the PIN. Bus monitors (`busctl monitor`, `dbus-monitor`) and bus logs never contain it
+(`TestPINNotOnTheBus`). Only root can monitor the system bus, and root can read the service's memory anyway, so this
+prevents accidental capture, not a determined root.
+
+`readPIN` (`authenticator/internal/service/pin.go`) accepts only a FIFO, 1 to 63 bytes, reads non-blocking with a
+one-second deadline, and closes the descriptor. A client that keeps the pipe open cannot hold the service up
+(`TestDBusErrors`, `TestReadPIN`). A call without a pipe is refused.
+
+## Callers are told apart by user ID
+
+`GetConnectionCredentials` returns the caller's UID as the kernel saw it when the caller connected. A request cannot
+name another user. The UID selects the state folder and thus the PIN object. The TPM is shared, the PINs and data are
+not: user B, even with user A's key file and A's PIN, gets nothing (`TestUsersAreSeparate` in `internal/service` and
+`internal/verify`).
+
+There is no allowlist of programs. Reading another user's `/proc/PID/exe` needs `CAP_SYS_PTRACE`, which the service
+should not have, and a check by program path can be bypassed anyway (a process can connect and then `exec`). The UID is
+the boundary; the PIN protects against other programs of the same user.
+
+Only UID 0 may call `Unblock`; others get `AccessDenied` (`TestOnlyRootUnblocks`, `TestDBusUserLimit`). One user's wrong
+PINs do not block another (`TestLimitIsPerUser`).
+
+## State and its format
+
+Code: `authenticator/internal/store/store.go`. Root folder: systemd's `STATE_DIRECTORY`, or `SIGNET_STATE` (absolute
+path).
+
+```
+<root>/<uid>/            mode 0700
+  state.json             mode 0600, replaced atomically
+  lock                   flock file, held while the state is read or written
+```
+
+`state.json` is JSON with `"version": 1`:
+
+| Key | Content |
+| --- | --- |
+| `pin` | `object` (`private`, `public`, `srkName`: the wrapped PIN object), `salt` (16 bytes), `iterations` |
+| `credentials[]` | `id`, `rpId`, `rpName`, `userId`, `userName`, `displayName`, `key` (`private`, `public`), `created` |
+| `counters` | signature counters, key = base64url SHA-256 of the credential ID |
+| `failures` | wrong PINs in a row, for the per-user limit |
+
+Writes go to a temp file in the same folder, `fsync`, `rename`, `fsync` of the folder: no half-updated file. Every call
+re-reads the file under the lock. A counter is on disk before the signature is released, so a crash cannot repeat a
+value. An unknown `version` or damaged file is an error, not a reset.
+
+Credential IDs come in two kinds:
+
+- Resident (discoverable): 32 random bytes with the first byte 0, looked up in the state.
+- Non-resident: `0x01 | uint16 length | wrapped private | public`. Nothing is stored. No MAC is needed: the TPM rejects a
+  changed blob and the policy ties it to the site. IDs are limited to 1023 bytes.
+
+One account has one resident credential per site: `Put` replaces an older one with the same RP ID and user ID, as on a
+FIDO security key.
+
+## What a stolen copy of the state reveals
+
+| In the state | Reveals |
+| --- | --- |
+| RP ID, user name, display name, user ID, creation date (resident credentials) | Which accounts exist, in plain text |
+| counters | How many passkeys were used, and how often |
+| wrapped keys, wrapped PIN object, `srkName` | Nothing usable without this TPM |
+| salt, iterations | Nothing about the PIN without the TPM's help |
+| no PIN, no derived value (`TestNoSecretOnDisk`) | |
+
+Without this TPM nothing signs, even with the PIN (`TestAttackStolenFiles`: `ErrDifferentTPM`). A thief who also has the
+TPM faces its limited guesses (but see the lockout limit below). Metadata could be encrypted with the PIN object's
+sealed data, at the price of asking for the PIN before showing accounts. Not done.
+
+## WebAuthn details
+
+Code: `authenticator/internal/webauthn`, `client/internal/nativehost`.
+
+| Item | Choice |
+| --- | --- |
+| Algorithm | ES256 (-7) only. A request without it gets `NotSupported`, and the client hands it to the browser |
+| Flags | MakeCredential: UP, UV, AT. GetAssertion: UP, UV. BE and BS stay 0: the key cannot leave the TPM. UV is always set because the PIN is always asked |
+| UV cannot be faked | The flag is in data that is signed only if the TPM accepted the PIN. For registration, where `none` attestation signs nothing, the code itself requires the PIN check to have succeeded (`TestNothingWithoutVerification`) |
+| Attestation | `none`. Packed self-attestation adds nothing a site would trust, and TPM attestation needs an endorsement-key certificate chain and identifies the machine |
+| AAGUID | `5f1c6d0e-8a43-4b0c-9d57-2e6b7a9143c8`, the same for every user, so it identifies nobody |
+| Encoding | CTAP2 canonical CBOR; COSE key kty 2, alg -7, crv 1 |
+| Counter | Per credential, stored. It restarts if the state is restored from a backup. It grows on a refused attempt too, because it is chosen before the TPM signs |
+| Exclude list | Checked after the PIN is accepted, because the answer reveals whether an account exists (`TestExcludeList`). Works for non-resident IDs too |
+| Resident key | Requested when `residentKey` is `required` or `preferred`, or `requireResidentKey` is set |
+| No silent assertion | No `up=false`: `GetAssertion` without a PIN pipe is refused (`TestAttackProbe`) |
+| Extensions | Only `credProps` |
+
+The authenticator sees only `SHA-256(clientDataJSON)`, not the origin. So whoever calls it must have checked that the
+origin may use the RP ID. In `signet-host` (`origin.go`), as the browser normally would:
+
+- Origin is exactly `scheme://host[:port]`: `https`, or `http` for `localhost` and `*.localhost`. No path, no user info.
+- The host is not an IP address, is lowercase, has no trailing dot.
+- The RP ID is the host, or a parent domain of it that is not a public suffix (public suffix list). Private names such
+  as `id.pi.internal` work. Anything else is `SecurityError` (`TestRPID` has the table).
+- The origin comes from the browser (`sender.origin` in `background.js`), never from the page. A page that talks to the
+  bridge itself cannot choose it (browser test "forged origin refused").
+- `clientDataJSON` is written in the exact form WebAuthn prescribes, `crossOrigin` false: the extension serves only
+  top-level pages.
+
+Untrusted certificates. The browser's own WebAuthn refuses pages whose certificate warning the user clicked through.
+Replacing `navigator.credentials` removes that check, so the extension redoes it before every request that asks the
+user, and otherwise hands the request back to the browser.
+
+- Firefox: `webRequest.getSecurityInfo` on the page's own response. A clicked-through certificate shows as
+  `overridableErrorCategory` and `isUntrusted`. A request of the extension's own would not help, because Firefox's
+  exception covers it.
+- Chromium has no such API. Its exception does not cover requests from extensions, so a `no-cors` request to the origin
+  fails on an untrusted certificate. This checks a second connection, not the page's own: an attacker who could tell
+  the two apart and intercept only the page's would pass.
+- `cert.mjs` clicks through a warning page in both browsers and checks that no dialog appears.
+
+## The threats the attack tests cover
+
+No result tables; each test states what it shows. `authenticator/test`, `authenticator/internal/*`, `client/test`,
+`test/browser`.
+
+| Test | Attacker and what it shows |
+| --- | --- |
+| `TestAttackDirectTPM` (`internal/tpm`) | Can open the TPM and has the key file, but not the PIN. Signing with a password, HMAC or empty policy session fails. The key's policy is the lock |
+| `TestPINProofIsSingleUse` (`internal/tpm`) | Reuses a PIN proof. The second signature in the same policy session fails with `ErrPolicy` |
+| `TestKeyIsBoundToRelyingParty` | Right PIN, wrong site: the TPM refuses (`ErrPolicy`) |
+| `TestKeyNeedsItsOwnPINObject` | Creates their own PIN object on the same TPM. It does not open existing keys |
+| `TestBlobFailsOnOtherTPM`, `TestTamperedBlobFails` | A blob on another TPM, or a changed one, is rejected |
+| `TestAttackStolenFiles` | Has the files and the PIN, but another TPM: `ErrDifferentTPM` |
+| `TestAttackPINGuessing` | Guesses through the vault: the TPM locks out at its limit (3 on the software TPM) |
+| `TestAttackLockoutReset` | Can open the TPM: with an empty lockout authorization, resets the lockout and guesses without limit; with a random one, the reset is refused (see limits) |
+| `TestAttackOtherProcess` (D-Bus) | A program of the user calls the service with guesses: no dialog, `PinInvalid` until 8, then `Blocked` |
+| `TestDBusUserLimit`, `TestUserLimit`, `TestLimitIsPerUser`, `TestOnlyRootUnblocks` | The per-user limit, `triesLeft`, persistence across restart, root-only unblock, separation between users |
+| `TestUsersAreSeparate` | Another user, even with the first user's key and PIN, gets `NoCredentials` |
+| `TestAttackCache` | A second request right after a success is refused without a PIN |
+| `TestAttackProbe` | A call without a PIN pipe never signs. `FindCredentials` lists account names without a PIN, to the caller's own user only |
+| `TestPINNotOnTheBus` | A bus monitor sees the call but not the PIN |
+| `TestDBusErrors`, `TestReadPIN` | Bad pipes (empty, too long, not a FIFO, never closed) are refused; an open pipe costs one second |
+| `TestNothingWithoutVerification` | No credential is made or signed with a wrong or missing PIN, and a failed registration stores nothing |
+| `TestWrongRPIDFails`, `TestRejectsBadRequests` | Right ID for the wrong site finds nothing; malformed IDs are ignored; bad requests never reach the PIN check |
+| `TestRPID`, `TestBadRequests` (`nativehost`) | The RP ID and origin rules; bad requests are answered without touching the bus |
+| `TestAttackRunsNativeHost` (`client/test`) | A program that starts `signet-host` can claim any origin. The user then sees a dialog naming that site, and the PIN is still needed |
+| `run.mjs` (browser) | Forged origin, other site's RP ID, abort closes the dialog and never reaches the service, exclude list, cancel |
+| `cert.mjs` (browser) | No passkeys after clicking through a certificate warning |
+
+## Known limitations and open options
+
+Each was checked against the code and tests.
+
+- **The old wrapped PIN object still works with the old PIN.** The TPM keeps no record of replaced blobs, so changing the
+  PIN does not revoke an old copy of the state (`TestChangePINKeepsKeys` asserts this). Only the service and root can
+  write the state, so it takes someone with root. Options: an NV counter with a key policy `PolicyAuthorize`d to "PIN
+  object n and counter = n" (TPM-enforced, complex); mixing a random NV secret into the derivation. Both write to the
+  TPM permanently and are not built. An NV index used directly as the PIN is unsafe: with an empty owner password anyone
+  can delete and recreate it with the same name and their own PIN. Encrypting the state with the PIN does not help
+  either, and would allow offline guessing past the TPM's limit.
+- **The lockout can be reset when the lockout authorization is empty**, the usual case on Linux. A process that can open
+  the TPM then calls `TPM2_DictionaryAttackLockReset` and guesses on, as fast as the chip: at about 0.12 s per check, a
+  six-digit PIN in about a day and a half. `TestAttackLockoutReset` shows the reset and that a random lockout
+  authorization stops it. With `signetd` as the only user of the TPM, only root can do this, so it matters for someone who
+  boots their own system from a USB stick (full-disk encryption helps). Signet does not set the lockout password: it is a
+  permanent change to the TPM, other tools that reset the lockout then need it, and if it is lost only the firmware can
+  clear the TPM, which loses every passkey. A root-only command that sets a random one and prints it once is an open
+  option. Check a machine with `tpm2_getcap properties-variable | grep -i lockoutAuthSet`.
+- **One user can lock the TPM for everyone.** The first 8 wrong PINs reach the TPM. On a TPM that allows fewer tries
+  (the software TPM allows 3; hardware TPMs differ), or one partly used up, one user can lock it. It lifts by itself after
+  the TPM's recovery time. Anything else that uses TPM PINs on the machine is locked too.
+- **No queue, no `Busy`.** Calls are serialized by a mutex and are short, so a second call waits. What is not
+  serialized is dialogs: two tabs start two hosts and can show two dialogs at once.
+- **Cancel after the PIN was entered does not stop the call.** The service finishes (about 0.3 s). A registration is then
+  stored although the site never receives it, and a resident credential replaces the older one for the same site and
+  user ID, so the working passkey of that account can be lost. Cancel during the dialog sends nothing to the service.
+  Checking that the caller is still connected before storing would narrow the window, not close it.
+- **PIN phishing.** The dialog program comes from `SIGNET_PINENTRY` or `PATH`. A fake dialog by malware of the same user
+  receives the PIN, and a stolen PIN signs from this machine. A PIN typed into a desktop session is only as safe as the
+  session.
+- **Unwanted dialogs.** Any program of the user can start `signet-host` with any origin; a dialog naming that site
+  appears (`TestAttackRunsNativeHost`). If the user types the PIN, the program gets one sign-in.
+- **Account names are readable without a PIN** by the user's own programs (`FindCredentials`, `ListCredentials`).
+  Requiring the PIN first would hide them, but a site with several accounts then needs the PIN before the choice.
+- **The PIN record is read twice during registration** (once for the check, once for the new key). Only someone who can
+  write the state folder (root) could swap it in between, and the new key would then be bound to their PIN object.
+- **Dialog text.** Site and account names are stripped of control and direction-changing characters and cut at 64
+  characters, keeping the start. A long host name hides its registrable domain.
+- **Chromium certificate check** probes a second connection (above).
+- **Memory.** Go cannot wipe strings. Mitigations: `PR_SET_DUMPABLE=0` (in `signetd`, `signet`, `signet-host`), no swap, no
+  core dumps, exit when idle. Root can read everything.
+- **Recovery.** Losing the TPM, or forgetting the PIN, loses every passkey. There is no reset command; root removes
+  `/var/lib/signet/<uid>`. Each site needs a second way to sign in.
+- **Coverage.** No iframes, no autofill (conditional mediation), no related origins, no fingerprint or face, no
+  `hmac-secret` or PRF, ES256 only, no attestation.
+- **Not tied to the boot state.** Keys could be bound to PCR values so they stop working if startup was tampered with.
+  Not built.
+
+## Comparison with other approaches
+
+linux-id is compared at fixed commits of `main` and of two pull requests (#41, user confirmation through PolicyKit; #44,
+a PIN sealed in the TPM); they may have changed since. "Software-key authenticator" means any platform authenticator
+that keeps the private key in a file, keyring or password manager.
+
+| | Signet | [linux-id](https://github.com/matejsmycka/linux-id) | [credentialsd](https://github.com/linux-credentials/credentialsd) | Software-key authenticator |
+| --- | --- | --- | --- | --- |
+| What it is | Platform authenticator service plus extension | Virtual USB security key (`uhid`) backed by the TPM | Credential portal and gateway for external authenticators (USB, hybrid, NFC) | Extension or app holding keys |
+| Browser sees | Built-in authenticator | External USB key | Whatever the device is; no platform authenticator yet | Built-in, or extension |
+| Key location | TPM, wrapped, never leaves | TPM | On the device | Disk or memory; can be copied |
+| Who enforces the PIN | The TPM, through the key policy | Software asks; in #44 the TPM checks the PIN but the key is not tied to it | The device (CTAP2 PIN) | Software |
+| Key tied to the PIN | Yes: `PolicySecret` on the PIN object | No: a process that opens the TPM signs with the user-verified flag set | n/a | No |
+| Key tied to the site | Yes, in the TPM policy | Browser checks; key not tied | n/a | By software |
+| PIN guessing limit | TPM lockout plus 8 per user | TPM lockout (#44); polkit in #41 | Device | Whatever software does |
+| Verification cache | None | 5 s: any site on `main` and #41, same site in #44 | CTAP2 token, by design | Varies |
+| Program of the user opens the TPM | Cannot: only `signetd` | Can: its installer grants the logged-in user TPM access | n/a | n/a |
+| Origin and RP ID checks | Own host and extension | Browser | Gateway (public suffix list) | Extension |
+| Fits upstream desktop plans | Backend for credentialsd planned | No | Is the plan | No |
+
+Findings behind the table: in every linux-id variant compared, any process that can open the TPM and read the files signs
+whatever it wants with the user-verified flag, without a prompt, because the key and the verification are not
+connected. In #44 the PIN is `SHA-256(PIN)[:16]` as the auth value and hits the same go-tpm zero-byte problem described
+above, so about 5.7% of six-digit PINs can be set and then never verify.
+
+Signet is a poor fit where a hardware key is wanted (a TPM key cannot move between machines), where cross-device sync is
+wanted (a software or cloud authenticator does that), or where a site requires attestation of a certified authenticator.
