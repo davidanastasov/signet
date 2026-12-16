@@ -1,40 +1,24 @@
-GOLANGCI := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
-export TPM_PATH ?= tcp:127.0.0.1:2321
-
-.PHONY: browser-test webext build test lint swtpm swtpm-stop run install
+# Each module builds, tests and installs itself; this runs them all.
+.PHONY: build test lint install browser-test
 
 build:
-	go build -o bin/ ./cmd/...
+	$(MAKE) -C authenticator build
+	$(MAKE) -C client build
 
-# Tests start their own software TPMs and ignore TPM_PATH.
 test:
-	env -u TPM_PATH go test -count=1 ./...
+	cd dbusapi && go test -count=1 ./...
+	$(MAKE) -C authenticator test
+	$(MAKE) -C client test
 
 lint:
-	$(GOLANGCI) run ./...
+	cd dbusapi && go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
+	$(MAKE) -C authenticator lint
+	$(MAKE) -C client lint
 
-swtpm:
-	@scripts/swtpm.sh start
-
-swtpm-stop:
-	@scripts/swtpm.sh stop
-
-# The daemon on the software TPM and a private bus that stands in for the system
-# bus, for trying things by hand. Point tpm-passkey at it with the printed export.
-# The real TPM is only used by the installed service (make install).
-run: build
-	@case "$$TPM_PATH" in /dev/*) echo "make run uses the software TPM; use make install for the real one" >&2; exit 1;; esac; \
-	scripts/swtpm.sh start >/dev/null; \
-	bus=$$(dbus-daemon --config-file=dbusapi/dbustest/bus.conf --fork --print-address); \
-	echo "export DBUS_SYSTEM_BUS_ADDRESS='$$bus'"; \
-	DBUS_SYSTEM_BUS_ADDRESS=$$bus TPM_PASSKEY_STATE=$(CURDIR)/.cache/state exec bin/tpm-passkeyd -idle 0
-
-# Installs the system service; asks for the sudo password.
-install: build
-	sudo scripts/install-system.sh
-
-webext:
-	scripts/webext.sh
+# Installs the service and the programs; asks for the sudo password.
+install:
+	$(MAKE) -C authenticator install
+	$(MAKE) -C client install
 
 # Headless Firefox and Brave, with a throwaway home, private bus and software TPM.
 browser-test:

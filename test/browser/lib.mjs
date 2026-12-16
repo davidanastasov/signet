@@ -52,7 +52,7 @@ async function firefox(home, env) {
   await new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = reject)));
   const send = rpc((text) => ws.send(text), (fn) => (ws.onmessage = (e) => fn(e.data)));
   await send("session.new", { capabilities: {} });
-  await send("webExtension.install", { extensionData: { type: "path", path: join(root, "build/webext/firefox") } });
+  await send("webExtension.install", { extensionData: { type: "path", path: join(root, "client/build/webext/firefox") } });
   const { contexts } = await send("browsingContext.getTree", {});
   const context = contexts[0].context;
   return {
@@ -91,7 +91,7 @@ async function brave(home, env) {
       buffer = parts.pop();
       parts.forEach(fn);
     }));
-  await send("Extensions.loadUnpacked", { path: join(root, "build/webext/chromium") });
+  await send("Extensions.loadUnpacked", { path: join(root, "client/build/webext/chromium") });
   await sleep(500);
   const { targetId } = await send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
@@ -169,7 +169,9 @@ export async function deploy(name, fn, tpm) {
   let browser;
   try {
     const bin = join(home, "bin");
-    execFileSync("go", ["build", "-o", bin + "/", "./cmd/...", "./test/browser/rp"], { cwd: root });
+    for (const [dir, pkg] of [["authenticator", "./cmd/..."], ["client", "./cmd/..."], ["test/browser", "./rp"]]) {
+      execFileSync("go", ["-C", dir, "build", "-o", bin + "/", pkg], { cwd: root });
+    }
     mkdirSync(join(home, "tpm"));
     const sock = join(home, "sock");
     if (!tpm) start("swtpm", ["socket", "--tpm2", "--tpmstate", `dir=${home}/tpm`, "--server", `type=unixio,path=${sock}`, "--flags", "not-need-init,startup-clear"],
@@ -188,7 +190,7 @@ export async function deploy(name, fn, tpm) {
     await until("daemon", () => daemon.log.includes("ready"));
     answers(pin, pin);
     execFileSync(join(bin, "tpm-passkey"), ["pin", "set"], { env });
-    execFileSync(join(root, "scripts/install-host.sh"), [join(bin, "tpm-passkey-host")], { env });
+    execFileSync(join(root, "client/install-host.sh"), [join(bin, "tpm-passkey-host")], { env });
     browser = await browsers[name](home, env);
     // Opens a page and returns a function that runs code in it.
     const open = async (url) => {
@@ -216,7 +218,7 @@ export const browsers = { firefox, brave };
 // Runs test in each browser named on the command line, or all.
 export async function main(test) {
   const names = process.argv.slice(2);
-  execFileSync(join(root, "scripts/webext.sh"));
+  execFileSync(join(root, "client/webext/build.sh"));
   let failed = false;
   for (const name of names.length ? names : Object.keys(browsers)) {
     try {

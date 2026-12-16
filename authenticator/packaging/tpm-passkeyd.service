@@ -1,0 +1,50 @@
+# System service, installed by packaging/install.sh. D-Bus starts it on the
+# first call (packaging/dbus/*.service) and it exits after a minute without calls.
+[Unit]
+Description=TPM passkey service
+
+[Service]
+Type=dbus
+BusName=io.github.davidanastasov.TpmPasskey1
+ExecStart=/usr/local/bin/tpm-passkeyd
+User=tpm-passkey
+Group=tpm-passkey
+SupplementaryGroups=tss
+StateDirectory=tpm-passkey
+StateDirectoryMode=0700
+UMask=0077
+
+# The only device it may open. With several TPMs, set Environment=TPM_PATH=/dev/tpmrmN
+# and allow that one instead. Not /dev/tpm0, which bypasses the kernel's resource manager.
+DevicePolicy=closed
+DeviceAllow=/dev/tpmrm0 rw
+
+# The PIN passes through this process: keep it out of swap and crash dumps.
+MemorySwapMax=0
+LimitCORE=0
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
