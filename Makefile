@@ -1,7 +1,7 @@
 GOLANGCI := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 export TPM_PATH ?= tcp:127.0.0.1:2321
 
-.PHONY: browser-test webext build test lint swtpm swtpm-stop run refs
+.PHONY: browser-test webext build test lint swtpm swtpm-stop run install refs
 
 build:
 	go build -o bin/ ./cmd/...
@@ -19,11 +19,19 @@ swtpm:
 swtpm-stop:
 	@scripts/swtpm.sh stop
 
-# Uses the software TPM unless TPM_PATH says otherwise. Allows busctl, for trying
-# the interface by hand. State goes to .cache when on the software TPM.
+# The daemon on the software TPM and a private bus that stands in for the system
+# bus, for trying things by hand. Point tpm-passkey at it with the printed export.
+# The real TPM is only used by the installed service (make install).
 run: build
-	@case "$$TPM_PATH" in /dev/*) ;; *) scripts/swtpm.sh start >/dev/null; export TPM_PASSKEY_STATE=$(CURDIR)/.cache/state ;; esac; \
-	exec bin/tpm-passkeyd -allow /usr/bin/busctl
+	@case "$$TPM_PATH" in /dev/*) echo "make run uses the software TPM; use make install for the real one" >&2; exit 1;; esac; \
+	scripts/swtpm.sh start >/dev/null; \
+	bus=$$(dbus-daemon --config-file=test/bus.conf --fork --print-address); \
+	echo "export DBUS_SYSTEM_BUS_ADDRESS='$$bus'"; \
+	DBUS_SYSTEM_BUS_ADDRESS=$$bus TPM_PASSKEY_STATE=$(CURDIR)/.cache/state exec bin/tpm-passkeyd -idle 0
+
+# Installs the system service; asks for the sudo password.
+install: build
+	sudo scripts/install-system.sh
 
 # The reference repositories live next to this one.
 refs:

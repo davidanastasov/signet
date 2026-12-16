@@ -1,0 +1,6 @@
+# Lets the system bus start the service on the first call, through systemd.
+[D-BUS Service]
+Name=io.github.davidanastasov.TpmPasskey1
+Exec=/bin/false
+User=tpm-passkey
+SystemdService=tpm-passkeyd.service
