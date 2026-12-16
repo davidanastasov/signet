@@ -1,7 +1,7 @@
 GOLANGCI := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 export TPM_PATH ?= tcp:127.0.0.1:2321
 
-.PHONY: browser-test webext build test lint swtpm swtpm-stop run install refs
+.PHONY: browser-test webext build test lint swtpm swtpm-stop run install
 
 build:
 	go build -o bin/ ./cmd/...
@@ -32,12 +32,6 @@ run: build
 # Installs the system service; asks for the sudo password.
 install: build
 	sudo scripts/install-system.sh
-
-# The reference repositories live next to this one.
-refs:
-	mkdir -p refs
-	ln -sfn ../../linux-id refs/linux-id
-	ln -sfn ../../credentialsd refs/credentialsd
 
 webext:
 	scripts/webext.sh
