@@ -140,7 +140,7 @@ and run `signet pin set`.
 - The security boundary only holds if the logged-in user cannot open the TPM. A user in the `tss` group, or a udev
   rule that tags `tpmrm0` with `uaccess`, can open it directly; remove that access so only `signetd` can. Tools such as
   `tpm2-tools` then need `sudo`.
-- With several TPMs, set `Environment=TPM_PATH=/dev/tpmrmN` in the unit and allow that device in `DeviceAllow=`.
+- With several TPMs, set `Environment=TPM_PATH=/dev/tpmrmN` in the unit.
 - A graphical pinentry (`pinentry-gnome3`, `pinentry-qt` or `pinentry-gtk`) in the user's session.
 - Never run `tpm2_clear` on a machine with Signet passkeys: every key is lost. Signet itself writes no NV indices and no
   persistent handles.

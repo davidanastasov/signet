@@ -49,9 +49,8 @@ type PINObject struct {
 
 // Lockout reports the TPM-wide dictionary-attack state.
 type Lockout struct {
-	Failed   uint32 // failures counted so far
-	Max      uint32 // failures that trigger lockout
-	Interval uint32 // seconds until one failure is forgiven
+	Failed uint32 // failures counted so far
+	Max    uint32 // failures that trigger lockout
 }
 
 // Remaining is the number of PIN attempts left before lockout.
@@ -390,8 +389,6 @@ func (t *TPM) Lockout() (Lockout, error) {
 			l.Failed = p.Value
 		case tpm2.TPMPTMaxAuthFail:
 			l.Max = p.Value
-		case tpm2.TPMPTLockoutInterval:
-			l.Interval = p.Value
 		}
 	}
 	return l, nil

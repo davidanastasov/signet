@@ -72,8 +72,8 @@ func openPath(spec string) (transport.TPMCloser, error) {
 		return dialSocket("unix", strings.TrimPrefix(spec, "unix:"))
 	case strings.HasPrefix(spec, "tcp:"):
 		return dialSocket("tcp", strings.TrimPrefix(spec, "tcp:"))
-	case spec == "/dev/tpm0":
-		return nil, errors.New("refusing /dev/tpm0: use /dev/tpmrm0 so the kernel resource manager isolates our handles")
+	case strings.HasPrefix(spec, "/dev/tpm") && !strings.HasPrefix(spec, "/dev/tpmrm"):
+		return nil, fmt.Errorf("refusing %s: use a /dev/tpmrmN device so the kernel resource manager isolates our handles", spec)
 	case strings.HasPrefix(spec, "/dev/"):
 		return linuxtpm.Open(spec)
 	default:
@@ -102,7 +102,28 @@ func dialSocket(network, addr string) (transport.TPMCloser, error) {
 	return &socketTPM{conn}, nil
 }
 
+// Send resends a command the TPM answered with "retry" or "testing", as the
+// kernel does for /dev/tpmrm0. swtpm 0.7 answers so where newer versions do not.
 func (s *socketTPM) Send(cmd []byte) ([]byte, error) {
+	for range 100 {
+		rsp, err := s.send(cmd)
+		if err != nil {
+			return nil, err
+		}
+		if rc := binary.BigEndian.Uint32(rsp[6:10]); rc != rcRetry && rc != rcTesting {
+			return rsp, nil
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return nil, errors.New("TPM kept answering retry")
+}
+
+const (
+	rcRetry   = 0x922 // TPM_RC_RETRY
+	rcTesting = 0x90a // TPM_RC_TESTING
+)
+
+func (s *socketTPM) send(cmd []byte) ([]byte, error) {
 	if err := s.conn.SetDeadline(time.Now().Add(60 * time.Second)); err != nil {
 		return nil, err
 	}

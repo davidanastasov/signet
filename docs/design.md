@@ -112,7 +112,7 @@ same user. A separate account draws the line Linux enforces, between user IDs.
 | Bus | system bus. Policy: only `signet` may own the name; every local user may call it (`packaging/dbus/com.davidanastasov.Signet1.conf`) |
 | Start | D-Bus activation through `signetd.service`; exits after 60 s without calls (`-idle`) |
 | State | `/var/lib/signet/<uid>/`, mode 0700, owned by the service (`StateDirectory`) |
-| TPM | only the service and root; the unit allows only `/dev/tpmrm0` (`DevicePolicy=closed`) |
+| TPM | only the service and root; the unit allows only TPM devices (`DeviceAllow=char-tpm`, `DevicePolicy=closed`), and `signetd` opens only resource-manager ones (`/dev/tpmrmN`) |
 | Sandbox | no network (`PrivateNetwork`, `AF_UNIX` only), no capabilities, `ProtectSystem=strict`, `ProtectHome`, system-call filter, `MemoryDenyWriteExecute`, no new privileges |
 | Secrets in memory | `MemorySwapMax=0`, `LimitCORE=0`, and `PR_SET_DUMPABLE=0` in the process |
 

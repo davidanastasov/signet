@@ -17,7 +17,8 @@ UMask=0077
 # The only device it may open. With several TPMs, set Environment=TPM_PATH=/dev/tpmrmN
 # and allow that one instead. Not /dev/tpm0, which bypasses the kernel's resource manager.
 DevicePolicy=closed
-DeviceAllow=/dev/tpmrm0 rw
+# The detected TPM, through the resource manager: char-tpm also holds raw tpm1.., which signetd refuses.
+DeviceAllow=char-tpm rw
 
 # The PIN passes through this process: keep it out of swap and crash dumps.
 MemorySwapMax=0
