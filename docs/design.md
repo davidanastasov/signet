@@ -15,18 +15,21 @@ comparison with other approaches. Start with [overview.md](overview.md) for the 
 
 ## Key wrapping and policy
 
-Code: `authenticator/internal/tpm/tpm.go`.
+Code: `authenticator/internal/tpm/tpm.go`, `lock.go`.
 
 ```
+NV:          E, epoch counter, one per user: value k
 owner seed --> SRK (ECC P-256, recreated per operation, never stored)
-                 |-- PIN object: keyed-hash object, auth value derived from the PIN, dictionary-attack protected
+                 |-- P_k: storage key, a parent only while E == k
+                 |     `-- PIN object A: keyed-hash object, auth value derived from the PIN, dictionary-attack protected
                  `-- signing key, one per passkey:
-                       policy = PolicySecret(PIN object, policyRef = SHA-256(rpID))
+                       policy = PolicySecret(A, policyRef = SHA-256(rpID))
 ```
 
 - The storage root key (SRK) is the standard ECC template. The TPM derives the same key from its owner seed every
-  time, so `CreatePrimary` recreates it for each operation. Nothing is made persistent and no NV index is written.
-  Each blob (PIN object, signing key) is useless on another TPM, and the TPM rejects a modified blob.
+  time, so `CreatePrimary` recreates it for each operation. Nothing is made persistent. The only NV index written is
+  each user's epoch counter (next section). Each blob (parent, PIN object, signing key) is useless on another TPM, and
+  the TPM rejects a modified blob.
 - A signing key is `FixedTPM`, `FixedParent`, `SensitiveDataOrigin`, `NoDA`, with `UserWithAuth` off and
   `AdminWithPolicy` on. It has no auth value, so only its policy can authorize it.
 - The policy is `PolicySecret` on the PIN object with `policyRef = SHA-256(rpID)`. To sign, one policy session proves
@@ -67,9 +70,42 @@ Code: `authenticator/internal/verify/vault.go`.
   `TestLockoutSurvivesDaemonRestart`).
 - The PIN object holds 32 random bytes that are never used. `CheckPIN` is an `Unseal` with the HMAC session, which only
   succeeds with the right auth value.
-- `ChangePIN` re-wraps the object with `ObjectChangeAuth`. Its public area, and so its name and every key policy, stay
-  the same, so existing passkeys keep working (`TestChangePINKeepsKeys`).
+- `ChangePIN` re-wraps the object with `ObjectChangeAuth` and moves it to a new epoch (next section). Its public area,
+  and so its name and every key policy, stay the same, so existing passkeys keep working
+  (`TestRotateKeepsKeysAndRefusesRollback`).
 - Each user has their own PIN object. A key answers only to the one it was made with.
+
+## The epoch lock: a PIN change revokes old copies
+
+Code: `authenticator/internal/tpm/lock.go`; plan 1 in the thesis repo.
+
+The TPM keeps no record of replaced blobs. Re-wrapping alone would leave every old copy of the PIN object working
+with the old PIN, for anyone who kept a copy of the state (root). The epoch lock rests on two TPM properties instead:
+an object's name cannot be made again (it includes a seed the TPM picks), and an NV counter never goes back (deleted and
+defined again, it starts above the highest value any counter on the TPM has held: `TestEpochCounterNeverGoesBack`).
+
+| Object | What it is |
+| --- | --- |
+| E | NV counter at the first free handle in 0x01A00000–0x01A0FFFF, named in the lock. Incremented only with `PolicyCommandCode(NV_Increment)` + `PolicySecret(A)`, so only with the PIN; read by anyone (`AUTHREAD`, empty auth); `NoDA`; not `ORDERLY`, because an orderly counter jumps forward after a power cut and would kill the current parent |
+| P_k | ECC storage key made with `Create` under the SRK, `userWithAuth` clear, `authPolicy = PolicyNV(E == k)`. Anyone can load it; it works as a parent only while E equals k |
+| A | The PIN object. `fixedTPM` and `fixedParent` clear so it can move; `adminWithPolicy`; `authPolicy = PolicyOR(CC(Duplicate) + PolicyAuthValue, CC(ObjectChangeAuth) + PolicyAuthValue)`: moving it or changing its PIN needs the PIN |
+
+- **Setup** (`NewLock`): A is made under a primary in the null hierarchy (forgotten at the next reboot), E is defined
+  with A's name in its policy (owner authorization, empty) and incremented once with the PIN, then P_k0 is made and A
+  is moved into it with `Duplicate` and `Import`. If a step fails after E is defined, E is deleted again.
+- **Use**: load P_k, load A under it with a policy session that proves E == k, flush P_k, then as before.
+- **PIN change** (`Rotate`): change A's PIN under P_k (that copy is never saved), make P_{k+1}, move A to it, save the
+  move as a pending rotation in the lock, increment E, import A, save the new lock. A crash after the increment is
+  finished on the next use (`Complete`); one before it leaves the old lock valid and the pending rotation is dropped.
+  Operations load in rounds: raw TPMs and swtpm hold three loaded objects.
+- Every older copy of A sits under a parent that can never be used again: the old lock gives `ErrLockInvalid`
+  (`TestAttackRollback`), D-Bus `Failed`.
+- Root without the PIN, with the owner password empty, can only delete E (or define it again), which loses the user's
+  passkeys and never opens them (`TestAttackRecreateEpoch`). A new lock with root's own PIN does not open old passkeys,
+  because each key names A (`TestAttackNewLockOldPasskeys`). An owner password would stop the deletion, a denial of
+  service only; Signet does not need one.
+- **Reset** (`Reset(uid)`, `sudo signet reset USER`): deletes E, only if its name is the one the lock names, and the
+  user's folder. A forgotten PIN means a reset and a new setup, as with a hardware security key.
 
 Two limits exist: the TPM's lockout, shared by the whole machine (disk unlocking with a TPM PIN uses it too), and the
 per-user limit below.
@@ -77,7 +113,7 @@ per-user limit below.
 ## Per-user limit of 8 wrong PINs
 
 Any program of a user can send PIN guesses to the service without a dialog. The TPM's lockout still applies but is
-shared. So the service counts wrong PINs in a row per user in that user's state file (`MaxFailures = 8`, as on FIDO
+shared. So the service counts wrong PINs in a row per user in that user's `passkeys.json` (`MaxFailures = 8`, as on FIDO
 security keys) and refuses with `Blocked` before touching the TPM. A right PIN resets the count. Only root unblocks
 (`signet unblock USER`, D-Bus `Unblock`). The user cannot edit the count: the file is not theirs. `GetInfo` reports
 `triesLeft` as the smaller of the user's remaining allowance and the TPM's, so a dialog can say "3 attempts left". A
@@ -151,8 +187,8 @@ There is no allowlist of programs. Reading another user's `/proc/PID/exe` needs 
 should not have, and a check by program path can be bypassed anyway (a process can connect and then `exec`). The UID is
 the boundary; the PIN protects against other programs of the same user.
 
-Only UID 0 may call `Unblock`; others get `AccessDenied` (`TestOnlyRootUnblocks`, `TestDBusUserLimit`). One user's wrong
-PINs do not block another (`TestLimitIsPerUser`).
+Only UID 0 may call `Unblock` and `Reset`; others get `AccessDenied` (`TestOnlyRootUnblocks`, `TestOnlyRootResets`,
+`TestDBusUserLimit`). One user's wrong PINs do not block another (`TestLimitIsPerUser`).
 
 ## State and its format
 
@@ -161,22 +197,35 @@ path).
 
 ```
 <root>/<uid>/            mode 0700
-  state.json             mode 0600, replaced atomically
-  lock                   flock file, held while the state is read or written
+  passkeys.json          mode 0600, replaced atomically; written at every registration, deletion and signature
+  lock.json              mode 0600, replaced atomically; written only at setup and at a PIN change
+  lock.json.1            the same lock, written right after lock.json
+  flock                  flock file, held while any of them is read or written
 ```
 
-`state.json` is JSON with `"version": 1`:
+Both files are JSON with `"version": 2`. `passkeys.json`:
 
 | Key | Content |
 | --- | --- |
-| `pin` | `object` (`private`, `public`, `srkName`: the wrapped PIN object), `salt` (16 bytes), `iterations` |
 | `credentials[]` | `id`, `rpId`, `rpName`, `userId`, `userName`, `displayName`, `key` (`private`, `public`), `created` |
 | `counters` | signature counters, key = base64url SHA-256 of the credential ID |
 | `failures` | wrong PINs in a row, for the per-user limit |
 
+`lock.json`:
+
+| Key | Content |
+| --- | --- |
+| `lock` | `srkName`, `handle` and `epochName` (E), `epoch` (k), `parent` (P_k), `pin` (A under P_k), each blob as `private`, `public` |
+| `salt`, `iterations` | PIN derivation |
+| `pending` | only during a PIN change: `epoch` (k+1), `parent` (P_{k+1}), `duplicate` and `seed` (A moved), and the new `salt`, `iterations` |
+
 Writes go to a temp file in the same folder, `fsync`, `rename`, `fsync` of the folder: no half-updated file. Every call
-re-reads the file under the lock. A counter is on disk before the signature is released, so a crash cannot repeat a
-value. An unknown `version` or damaged file is an error, not a reset.
+re-reads the files under the flock. A counter is on disk before the signature is released, so a crash cannot repeat a
+value. The lock is read from `lock.json`, or from its copy if that is damaged or missing: one bad copy loses nothing. An
+unknown `version` or a damaged file without a good copy is an error, not a reset.
+
+Backups: a backup of `passkeys.json` works with the current lock (passkeys made since are missing); a `lock.json` works
+only if it is from the current epoch, so it must be backed up again after every PIN change.
 
 Credential IDs come in two kinds:
 
@@ -193,7 +242,7 @@ FIDO security key.
 | --- | --- |
 | RP ID, user name, display name, user ID, creation date (resident credentials) | Which accounts exist, in plain text |
 | counters | How many passkeys were used, and how often |
-| wrapped keys, wrapped PIN object, `srkName` | Nothing usable without this TPM |
+| wrapped keys, the lock (parent, PIN object, `srkName`, epoch counter handle and name) | Nothing usable without this TPM |
 | salt, iterations | Nothing about the PIN without the TPM's help |
 | no PIN, no derived value (`TestNoSecretOnDisk`) | |
 
@@ -253,7 +302,11 @@ No result tables; each test states what it shows. `authenticator/test`, `authent
 | `TestAttackDirectTPM` (`internal/tpm`) | Can open the TPM and has the key file, but not the PIN. Signing with a password, HMAC or empty policy session fails. The key's policy is the lock |
 | `TestPINProofIsSingleUse` (`internal/tpm`) | Reuses a PIN proof. The second signature in the same policy session fails with `ErrPolicy` |
 | `TestKeyIsBoundToRelyingParty` | Right PIN, wrong site: the TPM refuses (`ErrPolicy`) |
-| `TestKeyNeedsItsOwnPINObject` | Creates their own PIN object on the same TPM. It does not open existing keys |
+| `TestKeyNeedsItsOwnPINObject` | Creates their own lock on the same TPM. It does not open existing keys |
+| `TestAttackRollback` | Root keeps a copy of the lock, the user changes the PIN, root puts the copy back: refused with the old and the new PIN (`ErrLockInvalid`) |
+| `TestAttackRecreateEpoch` (`internal/tpm`) | Root, empty owner password, no PIN: deletes E and defines it again, as it was and with its own rules. The passkeys are lost, never opened |
+| `TestAttackNewLockOldPasskeys` (`internal/tpm`) | Root deletes the lock and makes one with its own PIN at the same handle: old passkeys refuse it (`ErrPolicy`) |
+| `TestAttackKeptLoaded` (`internal/tpm`) | The limit below: a PIN object kept loaded across a PIN change signs with the old PIN until the next reboot |
 | `TestBlobFailsOnOtherTPM`, `TestTamperedBlobFails` | A blob on another TPM, or a changed one, is rejected |
 | `TestAttackStolenFiles` | Has the files and the PIN, but another TPM: `ErrDifferentTPM` |
 | `TestAttackPINGuessing` | Guesses through the vault: the TPM locks out at its limit (3 on the software TPM) |
@@ -277,13 +330,13 @@ No result tables; each test states what it shows. `authenticator/test`, `authent
 
 Each was checked against the code and tests.
 
-- **The old wrapped PIN object still works with the old PIN.** The TPM keeps no record of replaced blobs, so changing the
-  PIN does not revoke an old copy of the state (`TestChangePINKeepsKeys` asserts this). Only the service and root can
-  write the state, so it takes someone with root. Options: an NV counter with a key policy `PolicyAuthorize`d to "PIN
-  object n and counter = n" (TPM-enforced, complex); mixing a random NV secret into the derivation. Both write to the
-  TPM permanently and are not built. An NV index used directly as the PIN is unsafe: with an empty owner password anyone
-  can delete and recreate it with the same name and their own PIN. Encrypting the state with the PIN does not help
-  either, and would allow offline guessing past the TPM's limit.
+- **A PIN object kept loaded survives a PIN change until the next reboot.** The epoch is checked when the PIN object is
+  loaded, not when it is used. Root that loads it before the change and keeps it in the TPM (`ContextSave`) signs with
+  the old PIN until the TPM restarts (`TestAttackKeptLoaded`). Root present at the change could capture the new PIN
+  anyway; copies taken from disk are refused. Old copies of the state are revoked by the epoch lock (above).
+- **Root can delete a user's epoch counter** while the owner password is empty, as on most Linux machines. That loses
+  the user's passkeys (a denial of service), never opens them. An owner password stops it, but a machine whose owner
+  password is set is not supported yet: Signet recreates the SRK and defines E with the empty owner authorization.
 - **The lockout can be reset when the lockout authorization is empty**, the usual case on Linux. A process that can open
   the TPM then calls `TPM2_DictionaryAttackLockReset` and guesses on, as fast as the chip: at about 0.12 s per check, a
   six-digit PIN in about a day and a half. `TestAttackLockoutReset` shows the reset and that a random lockout
@@ -308,7 +361,7 @@ Each was checked against the code and tests.
   appears (`TestAttackRunsNativeHost`). If the user types the PIN, the program gets one sign-in.
 - **Account names are readable without a PIN** by the user's own programs (`FindCredentials`, `ListCredentials`).
   Requiring the PIN first would hide them, but a site with several accounts then needs the PIN before the choice.
-- **The PIN record is read twice during registration** (once for the check, once for the new key). Only someone who can
+- **The lock is read twice during registration** (once for the check, once for the new key). Only someone who can
   write the state folder (root) could swap it in between, and the new key would then be bound to their PIN object.
 - **Dialog text.** Site and account names are stripped of control and direction-changing characters and cut at 64
   characters, keeping the start. A long host name hides its registrable domain.
@@ -317,8 +370,9 @@ Each was checked against the code and tests.
   core dumps, exit when idle. Root can read everything.
 - **Deleting** a passkey (`DeleteCredential`, `signet delete`) takes the PIN, so a program running as the user cannot
   quietly delete passkeys. It removes the local copy only: sites are not told (no Signal API).
-- **Recovery.** Losing the TPM, or forgetting the PIN, loses every passkey. There is no reset command; root removes
-  `/var/lib/signet/<uid>`. Each site needs a second way to sign in.
+- **Recovery.** Losing the TPM, or forgetting the PIN, loses every passkey. Root runs `sudo signet reset USER`, which
+  deletes the user's epoch counter and folder; removing the folder by hand would leave the counter on the TPM. Each site
+  needs a second way to sign in.
 - **Coverage.** No iframes, no autofill (conditional mediation), no related origins, no fingerprint or face, no
   `hmac-secret` or PRF, ES256 only, no attestation.
 - **Not tied to the boot state.** Keys could be bound to PCR values so they stop working if startup was tampered with.

@@ -6,8 +6,8 @@ are in docs/design.md, the browser path and the credentialsd plan in docs/integr
 ## Rules
 
 - Automated tests never touch the real TPM: use `authenticator/internal/tpmtest` (and the fakes in `client/internal/fakes`). Runs on a real TPM are started by a person, never by an agent.
-- Never `tpm2_clear`, never write persistent handles on the real TPM. NV writes on the real TPM only for Signet's own
-  per-user policy slots (handles 0x01A00000–0x01A0FFFF, plan 1 in the thesis repo), made by the service; never touch other NV indices.
+- Never `tpm2_clear`, never write persistent handles on the real TPM. NV writes on the real TPM only for Signet's epoch
+  counters, one per user (handles 0x01A00000–0x01A0FFFF, plan 1 in the thesis repo: `plans/01-epoch-lock.md`), made by the service; never touch other NV indices.
 - linux-id and credentialsd are references: read and cite, do not copy their code.
 - Every change ends with passing `make test` and `make lint`. A change to the design or the D-Bus interface updates `docs/`.
 
@@ -32,6 +32,8 @@ the machine's only TPM. `DBUS_SYSTEM_BUS_ADDRESS` points the programs at a test 
 Each passkey is a P-256 key wrapped by the TPM. Its policy is
 `PolicySecret(PIN object, policyRef = SHA-256(rpID))`, so the TPM itself refuses to
 sign without the PIN or for another site. The PIN object is dictionary-attack
-protected. No verification cache: one PIN entry, one signature. The service runs as
+protected and lives under a parent usable only while the user's NV epoch counter
+has one value; a PIN change moves it to a new parent and increments the counter,
+so old copies of the lock die (the epoch lock). No verification cache: one PIN entry, one signature. The service runs as
 its own system user on the system bus; the native host and the CLI show the PIN
 dialog and pass the PIN through a pipe (docs/design.md).

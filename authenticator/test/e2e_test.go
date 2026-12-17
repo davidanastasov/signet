@@ -31,6 +31,7 @@ type world struct {
 	auth   *webauthn.Authenticator
 	vault  *verify.Vault
 	store  *store.Store
+	dir    string // the user's state folder
 	server *rp.WebAuthn
 	pin    string // what the user types
 	choose int    // the account the user picks
@@ -43,7 +44,8 @@ func newWorld(t *testing.T) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(t.TempDir())
+	dir := t.TempDir()
+	st, err := store.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +57,7 @@ func newWorld(t *testing.T) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &world{auth: webauthn.New(vault, st), vault: vault, store: st, server: server, pin: pin}
+	return &world{auth: webauthn.New(vault, st), vault: vault, store: st, dir: dir, server: server, pin: pin}
 }
 
 // assert finds the credentials as the native host does, picks one, and signs.

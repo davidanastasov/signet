@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -18,6 +19,7 @@ import (
 	"os/user"
 	"slices"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 
 	"davidanastasov.com/signet/dbusapi"
@@ -35,6 +37,7 @@ const usage = `usage:
   signet sign RPID [ID [PUBKEY]]     sign in, and check the signature
   signet delete ID                   delete a passkey (ID from signet list)
   signet unblock USER                (root) allow PIN entry again after too many wrong PINs
+  signet reset USER                  (root) delete the PIN and every passkey of USER
 `
 
 func main() {
@@ -90,6 +93,10 @@ func run(ctx context.Context, args []string) error {
 	case "unblock":
 		if len(args) == 2 {
 			return a.unblock(ctx, args[1])
+		}
+	case "reset":
+		if len(args) == 2 {
+			return a.reset(ctx, args[1])
 		}
 	}
 	fmt.Fprint(os.Stderr, usage)
@@ -273,15 +280,41 @@ func (a *app) sign(ctx context.Context, args []string) error {
 }
 
 func (a *app) unblock(ctx context.Context, name string) error {
+	uid, err := lookupUID(name)
+	if err != nil {
+		return err
+	}
+	return a.c.Unblock(ctx, uid)
+}
+
+// reset asks on the terminal, because root may have no desktop for a dialog.
+func (a *app) reset(ctx context.Context, name string) error {
+	uid, err := lookupUID(name)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("This deletes the PIN and every passkey of %s (uid %d). Sites are not told.\nType yes to go on: ", name, uid)
+	answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	if strings.TrimSpace(answer) != "yes" {
+		return errors.New("not reset")
+	}
+	if err := a.c.Reset(ctx, uid); err != nil {
+		return err
+	}
+	fmt.Println("reset; the user can set a new PIN")
+	return nil
+}
+
+func lookupUID(name string) (uint32, error) {
 	uid, err := strconv.ParseUint(name, 10, 32)
 	if err != nil {
 		u, err := user.Lookup(name)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if uid, err = strconv.ParseUint(u.Uid, 10, 32); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return a.c.Unblock(ctx, uint32(uid))
+	return uint32(uid), nil
 }

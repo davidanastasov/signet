@@ -63,17 +63,18 @@ Requests and answers are `a{sv}` dictionaries:
 
 | Method | In (`*` required) | Out |
 | --- | --- | --- |
-| `GetInfo` | | `aaguid`, `algorithms`, `pinSet`, `blocked`, `triesLeft`, `residentKey`, `userVerification` |
+| `GetInfo` | | `aaguid`, `algorithms`, `pinSet`, `blocked`, `triesLeft`, `residentKey`, `userVerification`, `scheme` (`epoch`) |
 | `FindCredentials` | `rpId`, `allowList` (`aay`, empty means any) | per match `credentialId`, `account` |
 | `MakeCredential` | `rpId*`, `clientDataHash*` (32 bytes), `userId*` (1 to 64 bytes), `algorithms*` (must include -7), `rpName`, `userName`, `userDisplayName`, `residentKey`, `excludeList`; then the PIN pipe | `credentialId`, `authData`, `attestationObject`, `publicKey` (SPKI DER) |
 | `GetAssertion` | `rpId*`, `clientDataHash*`, `credentialId*`; then the PIN pipe | `credentialId`, `authData`, `signature` (ASN.1 DER ECDSA), `userHandle` (resident only) |
 | `SetPIN`, `ChangePIN` | PIN pipe(s) as `h` | |
 | `ListCredentials` | | per credential `credentialId`, `rpId`, `userName`, `userDisplayName`, `created` (Unix time) |
 | `DeleteCredential` | `credentialId` (`ay`); then the PIN pipe | `NoCredentials` if the caller has no passkey with this ID; checked before the PIN |
+| `Unblock`, `Reset` | `uid` (`u`); root only | |
 
 Errors (`com.davidanastasov.Signet1.Error.*`): `NoCredentials`, `CredentialExcluded`, `NotSupported`, `InvalidRequest`,
 `PinNotSet`, `PinExists`, `PinPolicy`, `PinInvalid`, `Blocked` (per-user limit), `PinBlocked` (TPM lockout),
-`DifferentTPM`, `Failed`. A refused `Unblock` is `org.freedesktop.DBus.Error.AccessDenied`.
+`DifferentTPM`, `Failed`. A refused `Unblock` or `Reset` is `org.freedesktop.DBus.Error.AccessDenied`.
 
 What a client must do, because the service cannot:
 

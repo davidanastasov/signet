@@ -20,7 +20,7 @@ signet (CLI) ---------------+--> pinentry (PIN dialog)
 | --- | --- |
 | `signetd` | System service. Runs as the account `signet` on the system bus, owns the TPM and the state, does WebAuthn. Shows no dialogs. Started by D-Bus on the first call, exits after a minute without calls. |
 | `signet-host` | Native messaging host. The browser starts one per request. Checks the origin and RP ID, builds `clientDataJSON`, shows the PIN dialog, calls `signetd`. |
-| `signet` | Command line client: PIN, list, create, sign, unblock. Same dialogs and same D-Bus calls as the host. |
+| `signet` | Command line client: PIN, list, create, sign, delete, unblock, reset. Same dialogs and same D-Bus calls as the host. |
 | Extension | Replaces `navigator.credentials.create/get` for passkeys on top-level pages and passes requests to the host. Chromium and Firefox. |
 | `dbusapi` | The contract between service and clients: names, interface XML, PIN pipe, typed Go client. |
 | pinentry | The PIN dialog program, as GnuPG uses it. `SIGNET_PINENTRY` names one; otherwise the first graphical one that starts. |
@@ -37,15 +37,16 @@ and interface: `com.davidanastasov.Signet1`. Object path: `/com/davidanastasov/S
 
 | Method | PIN pipes | Purpose |
 | --- | --- | --- |
-| `GetInfo` | | AAGUID, algorithms, `pinSet`, `blocked`, `triesLeft`, `residentKey`, `userVerification` |
+| `GetInfo` | | AAGUID, algorithms, `pinSet`, `blocked`, `triesLeft`, `residentKey`, `userVerification`, `scheme` (`epoch`) |
 | `FindCredentials(rpId, allowList)` | | Accounts that can sign in to a site. No PIN. |
 | `MakeCredential(request)` | 1 | Create a passkey |
 | `GetAssertion(request)` | 1 | Sign a login with one passkey |
 | `SetPIN` | 1 | First PIN of the calling user |
-| `ChangePIN` | 2 (old, new) | Change the PIN; passkeys keep working |
+| `ChangePIN` | 2 (old, new) | Change the PIN; passkeys keep working, older copies of the lock stop working |
 | `ListCredentials` | | The caller's own passkeys |
 | `DeleteCredential(credentialId)` | 1 | Delete one of the caller's passkeys |
 | `Unblock(uid)` | | Root only: clear a user's count of wrong PINs |
+| `Reset(uid)` | | Root only: delete a user's PIN, epoch counter and passkeys (forgotten PIN) |
 
 The request fields are in [integrations.md](integrations.md#the-interface-for-other-clients).
 
@@ -62,7 +63,7 @@ Registration in a browser:
 4. It shows a PIN dialog naming the site and account, and calls `MakeCredential` with the PIN pipe.
 5. `signetd` learns the caller's UID from the bus, reads the PIN, and has the TPM check it. Then it checks the exclude
    list, creates a key bound to the PIN object and the RP ID, and returns authenticator data and a `none`
-   attestation. Discoverable credentials are stored in the user's state file.
+   attestation. Discoverable credentials are stored in the user's `passkeys.json`.
 6. The host returns JSON; the extension rebuilds a `PublicKeyCredential`.
 
 Login: the host calls `FindCredentials` (no PIN), lets the user pick an account if several match, asks for the PIN,
@@ -77,10 +78,10 @@ dbusapi/              the contract: names, interface XML, PIN pipe, typed client
   dbustest/             private test bus (bus.conf has no service files, so nothing can be activated)
 authenticator/        the system service signetd; its own module
   cmd/signetd/          the daemon
-  internal/tpm/         TPM commands: PIN object, keys, policy, signing, lockout state
+  internal/tpm/         TPM commands: the epoch lock (PIN object, epoch counter), keys, policy, signing, lockout state
   internal/tpmtest/     throwaway software TPM for tests (never reads TPM_PATH)
   internal/verify/      PIN rules, PIN derivation, per-user failure limit
-  internal/store/       per-user state file
+  internal/store/       per-user state: passkeys.json, lock.json
   internal/webauthn/    authenticator data, attestation, credential IDs, find/make/assert
   internal/service/     D-Bus methods, UID lookup, PIN pipe reading
   packaging/            unit, D-Bus policy and activation, sysusers, install.sh
@@ -141,5 +142,5 @@ and run `signet pin set`.
   `tpm2-tools` then need `sudo`.
 - With several TPMs, set `Environment=TPM_PATH=/dev/tpmrmN` in the unit.
 - A graphical pinentry (`pinentry-gnome3`, `pinentry-qt` or `pinentry-gtk`) in the user's session.
-- Never run `tpm2_clear` on a machine with Signet passkeys: every key is lost. Signet itself writes no NV indices and no
-  persistent handles.
+- Never run `tpm2_clear` on a machine with Signet passkeys: every key is lost. Signet writes no persistent handles; it
+  defines one NV counter per user (the epoch counter, in 0x01A00000–0x01A0FFFF) and deletes it on `signet reset`.

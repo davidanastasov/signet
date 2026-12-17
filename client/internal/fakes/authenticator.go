@@ -69,6 +69,7 @@ func (a *Authenticator) methods() map[string]any {
 		"GetInfo": a.getInfo, "FindCredentials": a.find, "MakeCredential": a.make,
 		"GetAssertion": a.assert, "SetPIN": a.setPIN, "ChangePIN": a.changePIN,
 		"ListCredentials": a.list, "Unblock": a.unblock, "DeleteCredential": a.delete,
+		"Reset": a.reset,
 	}
 }
 
@@ -247,6 +248,13 @@ func (a *Authenticator) unblock(uint32) *dbus.Error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.failures = 0
+	return nil
+}
+
+func (a *Authenticator) reset(uint32) *dbus.Error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.pin, a.creds, a.failures = "", nil, 0
 	return nil
 }
 

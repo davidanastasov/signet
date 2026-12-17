@@ -71,6 +71,7 @@ func (s *Service) methods() map[string]any {
 		"ListCredentials":  s.listCredentials,
 		"Unblock":          s.unblock,
 		"DeleteCredential": s.deleteCredential,
+		"Reset":            s.reset,
 	}
 }
 
@@ -348,7 +349,7 @@ func (s *Service) deleteCredential(sender dbus.Sender, id []byte, pinFD dbus.Uni
 	})
 }
 
-var errNotRoot = errors.New("only root may unblock")
+var errNotRoot = errors.New("only root may unblock or reset")
 
 func (s *Service) unblock(sender dbus.Sender, uid uint32) *dbus.Error {
 	return s.serve("Unblock", sender, func(u *user) error {
@@ -360,6 +361,21 @@ func (s *Service) unblock(sender dbus.Sender, uid uint32) *dbus.Error {
 			return err
 		}
 		return verify.NewVault(s.tpm, st).Unblock()
+	})
+}
+
+// reset deletes a user's PIN lock, epoch counter and passkeys, for a forgotten
+// PIN or a lock that can no longer be used.
+func (s *Service) reset(sender dbus.Sender, uid uint32) *dbus.Error {
+	return s.serve("Reset", sender, func(u *user) error {
+		if u.uid != 0 {
+			return errNotRoot
+		}
+		st, err := store.ForUser(s.root, uid)
+		if err != nil {
+			return err
+		}
+		return verify.NewVault(s.tpm, st).Reset()
 	})
 }
 

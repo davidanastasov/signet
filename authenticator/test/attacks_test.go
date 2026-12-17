@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -67,6 +69,45 @@ func TestAttackStolenFiles(t *testing.T) {
 		t.Fatalf("want ErrDifferentTPM, got %v", err)
 	}
 	report("2-stolen-files", "blocked", err.Error()+" (PIN known to the thief)")
+}
+
+// Root keeps a copy of the lock, the user changes the PIN, and root puts the
+// copy back: the old PIN object sits under a parent that can never be used
+// again, because the epoch counter does not go back.
+func TestAttackRollback(t *testing.T) {
+	w := newWorld(t)
+	a := &account{id: []byte("user-1"), name: "alice"}
+	if err := w.register(t, a, true); err != nil {
+		t.Fatal(err)
+	}
+	saved := map[string][]byte{}
+	for _, name := range []string{"lock.json", "lock.json.1"} {
+		data, err := os.ReadFile(filepath.Join(w.dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved[name] = data
+	}
+	const newPIN = "e2e-new-pin"
+	if err := w.vault.ChangePIN(pin, newPIN); err != nil {
+		t.Fatal(err)
+	}
+	w.pin = newPIN
+	if _, err := w.login(t, a); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range saved {
+		if err := os.WriteFile(filepath.Join(w.dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{pin, newPIN} {
+		w.pin = p
+		if _, err := w.login(t, a); !errors.Is(err, tpm.ErrLockInvalid) {
+			t.Fatalf("old lock put back, PIN %q: want ErrLockInvalid, got %v", p, err)
+		}
+	}
+	report("6a-rollback", "blocked", "old lock.json put back after a PIN change: refused with the old and the new PIN")
 }
 
 func TestAttackPINGuessing(t *testing.T) {

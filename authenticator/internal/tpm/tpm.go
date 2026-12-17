@@ -3,7 +3,6 @@ package tpm
 import (
 	"bytes"
 	"crypto/ecdsa"
-	"crypto/rand"
 	"encoding/asn1"
 	"errors"
 	"fmt"
@@ -37,14 +36,6 @@ const AuthSize = 32
 type Wrapped struct {
 	Private []byte `json:"private"`
 	Public  []byte `json:"public"`
-}
-
-// PINObject is the TPM object whose authorization value is derived from the PIN.
-type PINObject struct {
-	Wrapped
-	// SRKName pins the storage key seen when the PIN was set. A TPM that shows
-	// us a different one is a different TPM, or something in between.
-	SRKName []byte `json:"srkName"`
 }
 
 // Lockout reports the TPM-wide dictionary-attack state.
@@ -111,30 +102,33 @@ func (s srk) withSession(auth []byte, fn func(tpm2.Session) error, opts ...tpm2.
 
 // withObject runs fn with a wrapped object loaded under the SRK.
 func (s srk) withObject(w Wrapped, fn func(tpm2.TPMHandle, tpm2.TPM2BName) error) error {
-	rsp, err := tpm2.Load{
-		ParentHandle: tpm2.AuthHandle{Handle: s.handle, Name: s.name, Auth: tpm2.PasswordAuth(nil)},
-		InPrivate:    tpm2.TPM2BPrivate{Buffer: w.Private},
-		InPublic:     tpm2.BytesAs2B[tpm2.TPMTPublic](w.Public),
-	}.Execute(s.conn)
+	o, err := s.load(w)
 	if err != nil {
-		return fmt.Errorf("load: %w", mapLoadError(err))
+		return err
 	}
-	defer flush(s.conn, rsp.ObjectHandle)
-	return fn(rsp.ObjectHandle, rsp.Name)
+	defer flush(s.conn, o.handle)
+	return fn(o.handle, o.name)
 }
 
-// withSRK opens the TPM, derives the SRK, runs fn, and flushes the SRK. If
-// wantName is set, the SRK must have that name.
-func (t *TPM) withSRK(wantName []byte, fn func(srk) error) (err error) {
+// withConn opens the TPM, runs fn, and closes it.
+func (t *TPM) withConn(fn func(transport.TPM) error) (err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-
 	conn, err := t.open()
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, conn.Close()) }()
+	return fn(conn)
+}
 
+// withSRK opens the TPM, derives the SRK, runs fn, and flushes the SRK. If
+// wantName is set, the SRK must have that name.
+func (t *TPM) withSRK(wantName []byte, fn func(srk) error) error {
+	return t.withConn(func(conn transport.TPM) error { return deriveSRK(conn, wantName, fn) })
+}
+
+func deriveSRK(conn transport.TPM, wantName []byte, fn func(srk) error) error {
 	// The template is fixed, so the TPM derives the same key every time from
 	// its owner seed. Nothing is persisted.
 	rsp, err := tpm2.CreatePrimary{
@@ -162,109 +156,18 @@ func (t *TPM) withSRK(wantName []byte, fn func(srk) error) (err error) {
 	return fn(srk{conn, rsp.ObjectHandle, rsp.Name, *pub})
 }
 
-// NewPIN creates a PIN object with the given authorization value.
-//
-// The object has the DA (dictionary attack) protection on, which is what makes
-// the TPM count wrong PINs. The sealed data is random and never used: the object
-// exists only as something whose authorization can be proven.
-func (t *TPM) NewPIN(auth []byte) (*PINObject, error) {
-	if err := checkAuth(auth); err != nil {
-		return nil, err
-	}
-	seal := make([]byte, 32)
-	if _, err := rand.Read(seal); err != nil {
-		return nil, err
-	}
-	var out *PINObject
-	err := t.withSRK(nil, func(s srk) error {
-		return s.withSession(nil, func(session tpm2.Session) error {
-			rsp, err := tpm2.Create{
-				ParentHandle: tpm2.AuthHandle{Handle: s.handle, Name: s.name, Auth: session},
-				InSensitive: tpm2.TPM2BSensitiveCreate{Sensitive: &tpm2.TPMSSensitiveCreate{
-					UserAuth: tpm2.TPM2BAuth{Buffer: auth},
-					Data:     tpm2.NewTPMUSensitiveCreate(&tpm2.TPM2BSensitiveData{Buffer: seal}),
-				}},
-				InPublic: tpm2.New2B(tpm2.TPMTPublic{
-					Type:    tpm2.TPMAlgKeyedHash,
-					NameAlg: tpm2.TPMAlgSHA256,
-					ObjectAttributes: tpm2.TPMAObject{
-						FixedTPM:     true,
-						FixedParent:  true,
-						UserWithAuth: true,
-						NoDA:         false,
-					},
-				}),
-			}.Execute(s.conn)
-			if err != nil {
-				return fmt.Errorf("create PIN object: %w", mapError(err))
-			}
-			out = &PINObject{
-				Wrapped: Wrapped{Private: rsp.OutPrivate.Buffer, Public: rsp.OutPublic.Bytes()},
-				SRKName: s.name.Buffer,
-			}
-			return nil
-		}, tpm2.AESEncryption(128, tpm2.EncryptIn))
-	})
-	return out, err
-}
-
-// CheckPIN proves the authorization value to the TPM.
-func (t *TPM) CheckPIN(pin *PINObject, auth []byte) error {
-	if err := checkAuth(auth); err != nil {
-		return err
-	}
-	return t.withSRK(pin.SRKName, func(s srk) error {
-		return s.withObject(pin.Wrapped, func(h tpm2.TPMHandle, name tpm2.TPM2BName) error {
-			return s.withSession(auth, func(session tpm2.Session) error {
-				_, err := tpm2.Unseal{
-					ItemHandle: tpm2.AuthHandle{Handle: h, Name: name, Auth: session},
-				}.Execute(s.conn)
-				return mapError(err)
-			}, tpm2.AESEncryption(128, tpm2.EncryptOut))
-		})
-	})
-}
-
-// ChangePIN re-wraps the PIN object with a new authorization value. Its name
-// stays the same, so keys bound to it keep working.
-func (t *TPM) ChangePIN(pin *PINObject, oldAuth, newAuth []byte) (*PINObject, error) {
-	if err := errors.Join(checkAuth(oldAuth), checkAuth(newAuth)); err != nil {
-		return nil, err
-	}
-	var out *PINObject
-	err := t.withSRK(pin.SRKName, func(s srk) error {
-		return s.withObject(pin.Wrapped, func(h tpm2.TPMHandle, name tpm2.TPM2BName) error {
-			return s.withSession(oldAuth, func(session tpm2.Session) error {
-				rsp, err := tpm2.ObjectChangeAuth{
-					ObjectHandle: tpm2.AuthHandle{Handle: h, Name: name, Auth: session},
-					ParentHandle: tpm2.NamedHandle{Handle: s.handle, Name: s.name},
-					NewAuth:      tpm2.TPM2BAuth{Buffer: newAuth},
-				}.Execute(s.conn)
-				if err != nil {
-					return fmt.Errorf("change PIN: %w", mapError(err))
-				}
-				out = &PINObject{
-					Wrapped: Wrapped{Private: rsp.OutPrivate.Buffer, Public: pin.Public},
-					SRKName: pin.SRKName,
-				}
-				return nil
-			}, tpm2.AESEncryption(128, tpm2.EncryptIn))
-		})
-	})
-	return out, err
-}
-
 // NewKey creates an ECDSA P-256 signing key that can only be used after proving
 // the PIN, and only for the given policyRef (the hash of the relying party ID).
-// Creating a key does not require the PIN.
-func (t *TPM) NewKey(pin *PINObject, policyRef [32]byte) (*Wrapped, *ecdsa.PublicKey, error) {
-	policy, err := keyPolicy(pin, policyRef)
+// Creating a key does not require the PIN. The key is bound to the lock's PIN
+// object, whose name never changes, not to an epoch.
+func (t *TPM) NewKey(l *Lock, policyRef [32]byte) (*Wrapped, *ecdsa.PublicKey, error) {
+	policy, err := keyPolicy(l, policyRef)
 	if err != nil {
 		return nil, nil, err
 	}
 	var key *Wrapped
 	var public *ecdsa.PublicKey
-	err = t.withSRK(pin.SRKName, func(s srk) error {
+	err = t.withSRK(l.SRKName, func(s srk) error {
 		return s.withSession(nil, func(session tpm2.Session) error {
 			rsp, err := tpm2.Create{
 				ParentHandle: tpm2.AuthHandle{Handle: s.handle, Name: s.name, Auth: session},
@@ -288,11 +191,11 @@ func (t *TPM) NewKey(pin *PINObject, policyRef [32]byte) (*Wrapped, *ecdsa.Publi
 	return key, public, err
 }
 
-// KeyMatches reports whether a wrapped key claims to be one of ours for this PIN
-// object and policyRef. It does not use the TPM: a forged public area passes
+// KeyMatches reports whether a wrapped key claims to be one of ours for this
+// lock and policyRef. It does not use the TPM: a forged public area passes
 // here and is then rejected by the TPM when the key is loaded.
-func KeyMatches(pin *PINObject, key Wrapped, policyRef [32]byte) bool {
-	policy, err := keyPolicy(pin, policyRef)
+func KeyMatches(l *Lock, key Wrapped, policyRef [32]byte) bool {
+	policy, err := keyPolicy(l, policyRef)
 	if err != nil {
 		return false
 	}
@@ -309,13 +212,13 @@ func KeyMatches(pin *PINObject, key Wrapped, policyRef [32]byte) bool {
 // Sign signs a SHA-256 digest and returns an ASN.1 DER ECDSA signature. The PIN
 // authorization is proven in the TPM policy session that signs. The TPM resets a
 // policy session when it is used, so one proof gives exactly one signature.
-func (t *TPM) Sign(pin *PINObject, auth []byte, key Wrapped, policyRef, digest [32]byte) ([]byte, error) {
+func (t *TPM) Sign(l *Lock, auth []byte, key Wrapped, policyRef, digest [32]byte) ([]byte, error) {
 	if err := checkAuth(auth); err != nil {
 		return nil, err
 	}
 	var der []byte
-	err := t.withSRK(pin.SRKName, func(s srk) error {
-		return s.withObject(pin.Wrapped, func(pinHandle tpm2.TPMHandle, pinName tpm2.TPM2BName) error {
+	err := t.withSRK(l.SRKName, func(s srk) error {
+		return s.withPIN(l, func(a loaded) error {
 			return s.withObject(key, func(keyHandle tpm2.TPMHandle, keyName tpm2.TPM2BName) error {
 				// Salted, so the digest cannot be swapped on the bus.
 				policy, done, err := tpm2.PolicySession(s.conn, tpm2.TPMAlgSHA256, 16, tpm2.Salted(s.handle, s.pub))
@@ -324,17 +227,8 @@ func (t *TPM) Sign(pin *PINObject, auth []byte, key Wrapped, policyRef, digest [
 				}
 				defer func() { _ = done() }()
 
-				err = s.withSession(auth, func(session tpm2.Session) error {
-					_, err := tpm2.PolicySecret{
-						AuthHandle:    tpm2.AuthHandle{Handle: pinHandle, Name: pinName, Auth: session},
-						PolicySession: policy.Handle(),
-						NonceTPM:      policy.NonceTPM(), // only valid for this session
-						PolicyRef:     tpm2.TPM2BNonce{Buffer: policyRef[:]},
-					}.Execute(s.conn)
+				if err := s.proveSecret(policy, a, auth, policyRef[:]); err != nil {
 					return err
-				})
-				if err != nil {
-					return fmt.Errorf("prove PIN: %w", mapError(err))
 				}
 				rsp, err := tpm2.Sign{
 					KeyHandle:  tpm2.AuthHandle{Handle: keyHandle, Name: keyName, Auth: policy},
@@ -395,8 +289,8 @@ func (t *TPM) Lockout() (Lockout, error) {
 }
 
 // keyPolicy is the policy digest PolicySecret(PIN object, policyRef).
-func keyPolicy(pin *PINObject, policyRef [32]byte) ([]byte, error) {
-	pub, err := tpm2.Unmarshal[tpm2.TPMTPublic](pin.Public)
+func keyPolicy(l *Lock, policyRef [32]byte) ([]byte, error) {
+	pub, err := tpm2.Unmarshal[tpm2.TPMTPublic](l.PIN.Public)
 	if err != nil {
 		return nil, fmt.Errorf("parse PIN object: %w", err)
 	}
@@ -404,18 +298,10 @@ func keyPolicy(pin *PINObject, policyRef [32]byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	calc, err := tpm2.NewPolicyCalculator(tpm2.TPMAlgSHA256)
-	if err != nil {
-		return nil, err
-	}
-	err = tpm2.PolicySecret{
+	return policyDigest(tpm2.PolicySecret{
 		AuthHandle: tpm2.NamedHandle{Name: *name},
 		PolicyRef:  tpm2.TPM2BNonce{Buffer: policyRef[:]},
-	}.Update(calc)
-	if err != nil {
-		return nil, err
-	}
-	return calc.Hash().Digest, nil
+	})
 }
 
 func keyTemplate(policy []byte) tpm2.TPMTPublic {

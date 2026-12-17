@@ -43,5 +43,8 @@
     <method name="Unblock">
       <arg name="uid" type="u" direction="in"></arg>
     </method>
+    <method name="Reset">
+      <arg name="uid" type="u" direction="in"></arg>
+    </method>
   </interface>
 </node>

@@ -237,3 +237,8 @@ func (c *Client) DeleteCredential(ctx context.Context, id []byte, pin string) er
 func (c *Client) Unblock(ctx context.Context, uid uint32) error {
 	return c.Call(ctx, "Unblock", nil, uid)
 }
+
+// Reset deletes a user's PIN and every passkey of that user.
+func (c *Client) Reset(ctx context.Context, uid uint32) error {
+	return c.Call(ctx, "Reset", nil, uid)
+}
