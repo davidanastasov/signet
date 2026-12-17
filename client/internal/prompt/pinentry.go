@@ -204,9 +204,9 @@ func assuanDecode(s string) string {
 	return b.String()
 }
 
-// clean makes text from a website safe to show: one line, no control or
+// Clean makes text from a website safe to show: one line, no control or
 // direction-changing characters, and not long enough to push other text away.
-func clean(s string) string {
+func Clean(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return -1

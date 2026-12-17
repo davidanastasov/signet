@@ -34,9 +34,9 @@ func Verify(ctx context.Context, dialogs Pinentry, c Ceremony, try func(pin stri
 		verb, button = "Delete your passkey for", "Delete"
 	}
 	// The site comes first and alone on its line: it is what the user must check.
-	d := Dialog{Description: fmt.Sprintf("%s\n%s", verb, clean(c.RPID)), OK: button}
+	d := Dialog{Description: fmt.Sprintf("%s\n%s", verb, Clean(c.RPID)), OK: button}
 	if c.Account != "" {
-		d.Description += "\nAccount: " + clean(c.Account)
+		d.Description += "\nAccount: " + Clean(c.Account)
 	}
 	var last error = dbusapi.WrongPIN{Left: -1}
 	for range maxTries {
@@ -76,7 +76,7 @@ func Choose(ctx context.Context, dialogs Pinentry, rpID string, accounts []strin
 			account = "(no name)"
 		}
 		d := Dialog{
-			Description: fmt.Sprintf("Sign in to\n%s\nAccount: %s (%d of %d)", clean(rpID), clean(account), i+1, len(accounts)),
+			Description: fmt.Sprintf("Sign in to\n%s\nAccount: %s (%d of %d)", Clean(rpID), Clean(account), i+1, len(accounts)),
 			OK:          "Use this account",
 			NotOK:       "Next",
 		}

@@ -18,6 +18,7 @@ import (
 	"os/user"
 	"slices"
 	"strconv"
+	"text/tabwriter"
 
 	"davidanastasov.com/signet/dbusapi"
 	"github.com/godbus/dbus/v5"
@@ -137,10 +138,17 @@ func (a *app) list(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, c := range list {
-		fmt.Printf("%s  %v  %v  %s\n", c.Created.Format("2006-01-02"), c.RPID, c.UserName, b64.EncodeToString(c.CredentialID))
+	if len(list) == 0 {
+		fmt.Println("no passkeys")
+		return nil
 	}
-	return nil
+	// Errors come back from Flush: the writer only buffers.
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "CREATED\tSITE\tACCOUNT\tID")
+	for _, c := range list {
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", c.Created.Format("2006-01-02"), prompt.Clean(c.RPID), prompt.Clean(c.UserName), b64.EncodeToString(c.CredentialID))
+	}
+	return w.Flush()
 }
 
 var b64 = base64.RawURLEncoding
