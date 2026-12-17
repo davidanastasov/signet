@@ -35,5 +35,5 @@ await main((name) => deploy(name, async ({ home, answers, open, browser }) => {
   const dialogs = existsSync(join(home, "log")) ? readFileSync(join(home, "log"), "utf8") : "";
   assert.ok(!dialogs.includes("Create a passkey"), "a PIN dialog was shown for a page with a bad certificate");
   console.log(`${name}: ok: no passkeys after clicking through a certificate warning`);
-  server.close();
 }));
+// The server serves every browser in turn; main() exits the process at the end, which closes it.
