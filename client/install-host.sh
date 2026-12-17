@@ -15,12 +15,3 @@ for d in BraveSoftware/Brave-Browser chromium google-chrome; do
 	manifest "$HOME/.config/$d/NativeMessagingHosts/$name.json" allowed_origins "chrome-extension://eiebohocjemhlnklhcnbgajompkaopdb/"
 done
 manifest "$HOME/.mozilla/native-messaging-hosts/$name.json" allowed_extensions "signet@davidanastasov.com"
-# Remove the manifests of the old name (tpm-passkey).
-old=io.github.davidanastasov.tpm_passkey
-for f in "$HOME"/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/$old.json \
-	"$HOME/.config/chromium/NativeMessagingHosts/$old.json" \
-	"$HOME/.config/google-chrome/NativeMessagingHosts/$old.json" \
-	"$HOME/.mozilla/native-messaging-hosts/$old.json"; do
-	[ -e "$f" ] && rm -f "$f" && echo "removed $f"
-done
-exit 0
