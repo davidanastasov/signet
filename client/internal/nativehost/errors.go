@@ -21,6 +21,7 @@ var (
 	errNoPIN         = errors.New("no PIN is set")
 	errBlocked       = errors.New("blocked after too many wrong PINs")
 	errNoCredentials = errors.New("no passkey for this site here")
+	errAlgorithm     = errors.New("none of the site's algorithms is supported")
 )
 
 // toError decides what the page sees. WebAuthn wants most failures to look the
@@ -34,7 +35,8 @@ func toError(err error) *Error {
 		return &Error{Name: "SecurityError", Message: err.Error()}
 	// Cancelling is how the user says "use something else".
 	case errors.Is(err, errUnavailable), errors.Is(err, errNoPIN), errors.Is(err, errBlocked),
-		errors.Is(err, errNoCredentials), errors.Is(err, prompt.ErrCancelled), errors.Is(err, context.Canceled):
+		errors.Is(err, errNoCredentials), errors.Is(err, errAlgorithm), errors.Is(err, prompt.ErrCancelled),
+		errors.Is(err, context.Canceled):
 		return &Error{Name: "NotAllowedError", Message: generic, Fallback: true}
 	}
 	var de dbus.Error

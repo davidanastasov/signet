@@ -60,6 +60,7 @@ func ErrorName(err error) string {
 type Info struct {
 	PINSet, Blocked bool
 	TriesLeft       uint32
+	Algorithms      []int64 // COSE algorithm IDs the service can make keys for
 }
 
 // Account is a passkey offered for a site.
@@ -125,14 +126,17 @@ func get[T any](a *answer, key string, required bool) (v T) {
 	return v
 }
 
-// Info returns the PIN state.
+// Info returns the PIN state and the supported algorithms.
 func (c *Client) Info(ctx context.Context) (Info, error) {
 	var m map[string]dbus.Variant
 	if err := c.Call(ctx, "GetInfo", &m); err != nil {
 		return Info{}, err
 	}
 	a := &answer{in: m}
-	return Info{get[bool](a, "pinSet", true), get[bool](a, "blocked", true), get[uint32](a, "triesLeft", true)}, a.err
+	return Info{
+		get[bool](a, "pinSet", true), get[bool](a, "blocked", true), get[uint32](a, "triesLeft", true),
+		get[[]int64](a, "algorithms", true),
+	}, a.err
 }
 
 // Find returns the passkeys for a site, limited to allow unless that is empty.

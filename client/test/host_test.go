@@ -124,3 +124,26 @@ func TestHostChoosesAccount(t *testing.T) {
 		t.Errorf("another site's account was offered:\n%s", dialogs)
 	}
 }
+
+// A site that offers only algorithms the service cannot make keys for goes back
+// to the browser before any dialog: nobody types a PIN for nothing.
+func TestHostSkipsUnsupportedAlgorithm(t *testing.T) {
+	d := deploy(t)
+	program, log := fakes.Pinentry(t, t.TempDir(), pin)
+	answer := runHost(t, d, program, `{"command":"create","origin":"https://`+rpID+`","options":{`+
+		`"challenge":"AAAA","rp":{"id":"`+rpID+`"},"user":{"id":"AQ","name":"alice"},`+
+		`"pubKeyCredParams":[{"type":"public-key","alg":-257},{"type":"public-key","alg":-8}]}}`)
+	var rsp struct {
+		Error *struct {
+			Name     string `json:"name"`
+			Fallback bool   `json:"fallback"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(answer, &rsp); err != nil || rsp.Error == nil ||
+		rsp.Error.Name != "NotAllowedError" || !rsp.Error.Fallback {
+		t.Fatalf("host answered %s (%v), want a fallback", answer, err)
+	}
+	if dialogs, _ := os.ReadFile(log); bytes.Contains(dialogs, []byte("GETPIN")) || bytes.Contains(dialogs, []byte("CONFIRM")) {
+		t.Errorf("a dialog was shown:\n%s", dialogs)
+	}
+}

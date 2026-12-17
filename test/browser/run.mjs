@@ -59,6 +59,22 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   console.log(`${name}: ok: abort closes the dialog`);
   answers(pin);
   await check("login after abort", "login()", { ok: true, uv: true, count: 4 });
+
+  // A first hint of "security-key" or "hybrid" goes to the browser's own WebAuthn,
+  // which has no authenticator here; the request is aborted after a moment.
+  for (const [what, call] of [
+    ["create", "create({publicKey: {challenge: new Uint8Array(32), rp: {name: 'x'}, user: {id: new Uint8Array(1), name: 'bob', displayName: ''}, pubKeyCredParams: [{type: 'public-key', alg: -7}], hints: ['security-key']}, signal: c.signal})"],
+    ["get", "get({publicKey: {challenge: new Uint8Array(32), hints: ['hybrid']}, signal: c.signal})"],
+  ]) {
+    const before = daemon.log.length;
+    await attempt(`new Promise((resolve) => {
+      const c = new AbortController();
+      setTimeout(() => c.abort(), 1000);
+      navigator.credentials.${call}.then(resolve, resolve);
+    })`);
+    assert.doesNotMatch(daemon.log.slice(before), /method=/, `a ${what} with a security-key or hybrid hint reached the service`);
+    console.log(`${name}: ok: ${what} with a security-key or hybrid hint goes to the browser`);
+  }
 });
 
 await main(test);

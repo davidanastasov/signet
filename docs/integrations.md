@@ -36,7 +36,9 @@ ends the host, which closes the dialog. The browser verifies the extension's ide
 Fallback: the host marks errors where another authenticator may help: service not running, no PIN set, blocked, no
 matching passkey, algorithm not supported, user cancelled. `page.js` then calls the browser's original function, unless the
 page asked for `authenticatorAttachment: "platform"`, in which case the error is thrown. Conditional requests
-(autofill) and `cross-platform` requests always go to the browser.
+(autofill) and `cross-platform` requests always go to the browser, and so do requests whose first hint is
+`security-key` or `hybrid`, unless the attachment is `platform`. Before any dialog, the host compares the site's
+algorithms with the `algorithms` the service reports in `GetInfo`; with none in common, the browser gets the request.
 
 Limits: no iframes, no autofill, no related origins. After a fallback the page's user activation may have expired in
 Firefox.

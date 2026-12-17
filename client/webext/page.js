@@ -128,9 +128,15 @@
     throw toException(answer.error);
   }
 
+  // A first hint of "security-key" or "hybrid" means the site expects the
+  // browser's security key or phone dialog. Hints are advice; an explicit
+  // authenticatorAttachment of "platform" still wins.
+  const prefersOther = (o) => ["security-key", "hybrid"].includes(o?.publicKey?.hints?.[0]);
+
   navigator.credentials.create = function create(options) {
     const wanted = options?.publicKey?.authenticatorSelection?.authenticatorAttachment;
-    if (!options?.publicKey || options.mediation === "conditional" || wanted === "cross-platform") {
+    const other = wanted === "cross-platform" || (wanted !== "platform" && prefersOther(options));
+    if (!options?.publicKey || options.mediation === "conditional" || other) {
       return nativeCreate(options);
     }
     return run("create", options, createOptions, nativeCreate, wanted === "platform");
@@ -138,7 +144,7 @@
 
   navigator.credentials.get = function get(options) {
     // Conditional requests ask for autofill, which an extension cannot offer.
-    if (!options?.publicKey || options.mediation === "conditional") return nativeGet(options);
+    if (!options?.publicKey || options.mediation === "conditional" || prefersOther(options)) return nativeGet(options);
     return run("get", options, getOptions, nativeGet, false);
   };
 

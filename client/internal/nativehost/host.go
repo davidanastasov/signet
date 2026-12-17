@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 
 	"davidanastasov.com/signet/dbusapi"
 	"github.com/godbus/dbus/v5"
@@ -119,6 +120,10 @@ func (h *Host) create(ctx context.Context, req Request) (any, error) {
 	}
 	if info.Blocked {
 		return nil, errBlocked
+	}
+	// Before any dialog: the user should not type a PIN for a key we cannot make.
+	if !slices.ContainsFunc(algs, func(a int64) bool { return slices.Contains(info.Algorithms, a) }) {
+		return nil, errAlgorithm
 	}
 	dialogs, err := h.dialogs()
 	if err != nil {

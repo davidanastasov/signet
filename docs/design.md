@@ -207,7 +207,7 @@ Code: `authenticator/internal/webauthn`, `client/internal/nativehost`.
 
 | Item | Choice |
 | --- | --- |
-| Algorithm | ES256 (-7) only. A request without it gets `NotSupported`, and the client hands it to the browser |
+| Algorithm | ES256 (-7) only, reported in `GetInfo`. The native host hands a request without a common algorithm to the browser before showing a dialog; the service still refuses it with `NotSupported` |
 | Flags | MakeCredential: UP, UV, AT. GetAssertion: UP, UV. BE and BS stay 0: the key cannot leave the TPM. UV is always set because the PIN is always asked |
 | UV cannot be faked | The flag is in data that is signed only if the TPM accepted the PIN. For registration, where `none` attestation signs nothing, the code itself requires the PIN check to have succeeded (`TestNothingWithoutVerification`) |
 | Attestation | `none`. Packed self-attestation adds nothing a site would trust, and TPM attestation needs an endorsement-key certificate chain and identifies the machine |
