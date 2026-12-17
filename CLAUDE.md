@@ -6,7 +6,8 @@ are in docs/design.md, the browser path and the credentialsd plan in docs/integr
 ## Rules
 
 - Automated tests never touch the real TPM: use `authenticator/internal/tpmtest` (and the fakes in `client/internal/fakes`). Runs on a real TPM are started by a person, never by an agent.
-- Never `tpm2_clear`, never write NV indices or persistent handles on the real TPM.
+- Never `tpm2_clear`, never write persistent handles on the real TPM. NV writes on the real TPM only for Signet's own
+  per-user policy slots (handles 0x01A00000–0x01A0FFFF, plan 1 in the thesis repo), made by the service; never touch other NV indices.
 - linux-id and credentialsd are references: read and cite, do not copy their code.
 - Every change ends with passing `make test` and `make lint`. A change to the design or the D-Bus interface updates `docs/`.
 
