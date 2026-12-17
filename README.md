@@ -39,18 +39,19 @@ logged-in user must not have that access: see [Machine setup](docs/overview.md#m
 | `signet-host` | The native messaging host: carries requests between the extension and the service, shows the PIN dialog | The browser |
 | `signet` | The command line tool | You |
 
-`signet` commands. All of them run as your own user except `unblock`:
+`signet` commands. All of them run as your own user except `unblock` and `reset`:
 
 | Command | What it does | Needs |
 | --- | --- | --- |
 | `signet status` | Shows whether a PIN is set, whether it is blocked, and the attempts left | user |
 | `signet pin set` | Sets your PIN (once, before the first passkey) | user |
-| `signet pin change` | Changes your PIN; your passkeys keep working | user |
+| `signet pin change` | Changes your PIN; your passkeys keep working, and an old copy of the files with the old PIN no longer does | user |
 | `signet list` | Lists your passkeys: date, site, account, credential ID | user |
 | `signet create [-rk] RPID USER` | Creates a test credential for a site ID (`-rk`: discoverable) | user |
 | `signet sign RPID [ID [PUBKEY]]` | Signs in with a test credential and checks the signature | user |
 | `signet delete ID` | Deletes one of your passkeys (ID from `signet list`); asks for the PIN. The site keeps its copy of the public key | user |
 | `sudo signet unblock USER` | Allows PIN entry again for USER (a name or user ID) after 8 wrong PINs in a row | root |
+| `sudo signet reset USER` | Deletes the PIN and every passkey of USER, after a forgotten PIN. Asks for confirmation | root |
 
 Each user has their own PIN and passkeys; one user cannot see or use another's. Of the make targets, `make install`
 asks for sudo, and `make build` and `make -C client install-host` run as your user.

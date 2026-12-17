@@ -42,7 +42,7 @@ const (
 // value out of a broken TPM. The TPM limit is what protects against guessing.
 const iterations = 100_000
 
-// Vault ties the TPM, the stored PIN object, and the keys bound to it together.
+// Vault ties the TPM, the stored lock, and the keys bound to it together.
 type Vault struct {
 	tpm   *tpm.TPM
 	store *store.Store
@@ -80,8 +80,8 @@ func newSalt() ([]byte, error) {
 
 // HasPIN reports whether a PIN is set.
 func (v *Vault) HasPIN() (bool, error) {
-	pin, err := v.store.PIN()
-	return pin != nil, err
+	l, err := v.store.Lock()
+	return l != nil, err
 }
 
 // SetPIN sets the first PIN.
@@ -100,14 +100,18 @@ func (v *Vault) SetPIN(pin string) error {
 	if err != nil {
 		return err
 	}
-	obj, err := v.tpm.NewPIN(auth)
+	l, err := v.tpm.NewLock(auth)
 	if err != nil {
 		return err
 	}
-	return v.store.CreatePIN(store.PIN{Object: *obj, Salt: salt, Iterations: iterations})
+	if err := v.store.CreateLock(store.Lock{Lock: *l, Salt: salt, Iterations: iterations}); err != nil {
+		return errors.Join(err, v.tpm.DeleteLock(l)) // nothing refers to it
+	}
+	return nil
 }
 
-// ChangePIN changes the PIN. Existing credentials keep working.
+// ChangePIN changes the PIN and moves the lock to a new epoch, so that no older
+// copy of it works again. Existing credentials keep working.
 func (v *Vault) ChangePIN(oldPIN, newPIN string) error {
 	if err := checkNewPIN(newPIN); err != nil {
 		return err
@@ -124,15 +128,34 @@ func (v *Vault) ChangePIN(oldPIN, newPIN string) error {
 	if err != nil {
 		return err
 	}
-	var obj *tpm.PINObject
+	var l *tpm.Lock
 	err = v.counted(func() (err error) {
-		obj, err = v.tpm.ChangePIN(&rec.Object, oldAuth, newAuth)
+		l, err = v.tpm.Rotate(&rec.Lock, oldAuth, newAuth, func(p *tpm.Pending) error {
+			pending := *rec
+			pending.Pending = &store.Pending{Pending: *p, Salt: salt, Iterations: iterations}
+			return v.store.SaveLock(pending)
+		})
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	return v.store.ReplacePIN(store.PIN{Object: *obj, Salt: salt, Iterations: iterations})
+	return v.store.SaveLock(store.Lock{Lock: *l, Salt: salt, Iterations: iterations})
+}
+
+// Reset deletes the user's lock, epoch counter and passkeys, so that a new PIN
+// can be set.
+func (v *Vault) Reset() error {
+	l, err := v.store.Lock()
+	switch {
+	case err != nil:
+		return err
+	case l != nil:
+		if err := v.tpm.DeleteLock(&l.Lock); err != nil {
+			return err
+		}
+	}
+	return v.store.Remove()
 }
 
 // counted runs a TPM operation that checks the PIN, within the user's limit.
@@ -183,9 +206,9 @@ func (v *Vault) TriesLeft() (int, error) {
 // Unblock clears the user's count of wrong PINs.
 func (v *Vault) Unblock() error { return v.store.ResetFailures() }
 
-// unlock returns the PIN record and the authorization value for a PIN that has
-// not been checked yet.
-func (v *Vault) unlock(pin string) (*store.PIN, []byte, error) {
+// unlock returns the lock and the authorization value for a PIN that has not
+// been checked yet.
+func (v *Vault) unlock(pin string) (*store.Lock, []byte, error) {
 	rec, err := v.record()
 	if err != nil {
 		return nil, nil, err
@@ -194,12 +217,24 @@ func (v *Vault) unlock(pin string) (*store.PIN, []byte, error) {
 	return rec, auth, err
 }
 
-func (v *Vault) record() (*store.PIN, error) {
-	rec, err := v.store.PIN()
+// record returns the lock, after finishing a PIN change that was cut short.
+func (v *Vault) record() (*store.Lock, error) {
+	rec, err := v.store.Lock()
 	if err == nil && rec == nil {
 		err = ErrNoPIN
 	}
-	return rec, err
+	if err != nil || rec.Pending == nil {
+		return rec, err
+	}
+	done, err := v.tpm.Complete(&rec.Lock, &rec.Pending.Pending)
+	if err != nil {
+		return nil, fmt.Errorf("finish PIN change: %w", err)
+	}
+	next := store.Lock{Lock: rec.Lock, Salt: rec.Salt, Iterations: rec.Iterations} // never reached the TPM
+	if done != nil {
+		next = store.Lock{Lock: *done, Salt: rec.Pending.Salt, Iterations: rec.Pending.Iterations}
+	}
+	return &next, v.store.SaveLock(next)
 }
 
 // CheckPIN has the TPM check the PIN.
@@ -208,7 +243,7 @@ func (v *Vault) CheckPIN(pin string) error {
 	if err != nil {
 		return err
 	}
-	return v.counted(func() error { return v.tpm.CheckPIN(&rec.Object, auth) })
+	return v.counted(func() error { return v.tpm.CheckPIN(&rec.Lock, auth) })
 }
 
 // NewKey creates a signing key bound to the PIN and to a relying party.
@@ -217,14 +252,14 @@ func (v *Vault) NewKey(rpIDHash [32]byte) (*tpm.Wrapped, *ecdsa.PublicKey, error
 	if err != nil {
 		return nil, nil, err
 	}
-	return v.tpm.NewKey(&rec.Object, rpIDHash)
+	return v.tpm.NewKey(&rec.Lock, rpIDHash)
 }
 
 // Owns reports whether a wrapped key looks like one made here for this relying
 // party. Only the TPM can say for sure, when the key is used.
 func (v *Vault) Owns(key tpm.Wrapped, rpIDHash [32]byte) bool {
 	rec, err := v.record()
-	return err == nil && tpm.KeyMatches(&rec.Object, key, rpIDHash)
+	return err == nil && tpm.KeyMatches(&rec.Lock, key, rpIDHash)
 }
 
 // Sign has the TPM check the PIN and, in the same session, sign a digest.
@@ -235,7 +270,7 @@ func (v *Vault) Sign(pin string, key tpm.Wrapped, rpIDHash, digest [32]byte) ([]
 	}
 	var sig []byte
 	err = v.counted(func() (err error) {
-		sig, err = v.tpm.Sign(&rec.Object, auth, key, rpIDHash, digest)
+		sig, err = v.tpm.Sign(&rec.Lock, auth, key, rpIDHash, digest)
 		return err
 	})
 	return sig, err

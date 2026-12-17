@@ -35,7 +35,7 @@ func TestAttackLockoutReset(t *testing.T) {
 	}
 	right := bytes.Repeat([]byte("a"), AuthSize)
 	wrong := bytes.Repeat([]byte("b"), AuthSize)
-	pin, err := dev.NewPIN(right)
+	pin, err := dev.NewLock(right)
 	if err != nil {
 		t.Fatal(err)
 	}

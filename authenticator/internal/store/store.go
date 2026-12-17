@@ -1,4 +1,4 @@
-// Package store keeps credentials and the PIN object on disk. Nothing in it is
+// Package store keeps credentials and the PIN lock on disk. Nothing in it is
 // secret on its own: keys and the PIN object are wrapped by the TPM. See
 // docs/design.md for what a stolen copy reveals.
 package store
@@ -33,17 +33,36 @@ type Credential struct {
 	Created     time.Time   `json:"created"`
 }
 
-// PIN is everything needed to check a PIN, except the PIN and the TPM.
-type PIN struct {
-	Object     tpm.PINObject `json:"object"`
-	Salt       []byte        `json:"salt"`
-	Iterations int           `json:"iterations"`
+// Lock is everything needed to check a PIN, except the PIN and the TPM. It is
+// written only at setup and at a PIN change.
+type Lock struct {
+	Lock       tpm.Lock `json:"lock"`
+	Salt       []byte   `json:"salt"`
+	Iterations int      `json:"iterations"`
+	// Pending is a PIN change saved before the TPM's epoch counter moved; the
+	// next use finishes or drops it.
+	Pending *Pending `json:"pending,omitempty"`
 }
 
-// state is the whole file. One file, replaced atomically, cannot be half updated.
+// Pending is a PIN change in progress: the moved PIN object and the new salt.
+type Pending struct {
+	tpm.Pending
+	Salt       []byte `json:"salt"`
+	Iterations int    `json:"iterations"`
+}
+
+// version is the format of both files.
+const version = 2
+
+// lockFile is lock.json, or one of its copies.
+type lockFile struct {
+	Version int `json:"version"`
+	Lock
+}
+
+// state is passkeys.json. One file, replaced atomically, cannot be half updated.
 type state struct {
 	Version     int          `json:"version"`
-	PIN         *PIN         `json:"pin,omitempty"`
 	Credentials []Credential `json:"credentials,omitempty"`
 	// Counters holds signature counters by hash of the credential ID, so it also
 	// works for credentials that are not resident without storing their IDs.
@@ -81,42 +100,85 @@ func ForUser(root string, uid uint32) (*Store, error) {
 	return Open(filepath.Join(root, strconv.FormatUint(uint64(uid), 10)))
 }
 
-func (s *Store) path() string { return filepath.Join(s.dir, "state.json") }
+// The files of one user.
+const (
+	passkeysFile = "passkeys.json"
+	lockName     = "lock.json"
+	lockCopy     = "lock.json.1"
+)
 
-// locked runs fn on the state and, if fn asks for it, saves the result.
-func (s *Store) locked(fn func(*state) (save bool, err error)) error {
-	lock, err := os.OpenFile(filepath.Join(s.dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+func (s *Store) path(name string) string { return filepath.Join(s.dir, name) }
+
+// flocked runs fn while holding the folder's flock.
+func (s *Store) flocked(fn func() error) error {
+	f, err := os.OpenFile(s.path("flock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = lock.Close() }() // also releases the lock
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+	defer func() { _ = f.Close() }() // also releases the flock
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		return fmt.Errorf("lock state: %w", err)
 	}
-
-	st := state{Version: 1}
-	data, err := os.ReadFile(s.path())
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil:
-		return err
-	default:
-		if err := json.Unmarshal(data, &st); err != nil {
-			return fmt.Errorf("%s is damaged: %w", s.path(), err)
-		}
-		if st.Version != 1 {
-			return fmt.Errorf("%s has unsupported version %d", s.path(), st.Version)
-		}
-	}
-	save, err := fn(&st)
-	if err != nil || !save {
-		return err
-	}
-	return s.write(&st)
+	return fn()
 }
 
-func (s *Store) write(st *state) error {
-	data, err := json.MarshalIndent(st, "", "  ")
+// locked runs fn on the passkeys and, if fn asks for it, saves the result.
+func (s *Store) locked(fn func(*state) (save bool, err error)) error {
+	return s.flocked(func() error {
+		st := state{Version: version}
+		if err := s.read(passkeysFile, &st, &st.Version); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		save, err := fn(&st)
+		if err != nil || !save {
+			return err
+		}
+		return s.write(passkeysFile, &st)
+	})
+}
+
+// read decodes a file of the current version.
+func (s *Store) read(name string, v any, ver *int) error {
+	data, err := os.ReadFile(s.path(name))
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		return fmt.Errorf("%s is damaged: %w", s.path(name), err)
+	}
+	if *ver != version {
+		return fmt.Errorf("%s has unsupported version %d", s.path(name), *ver)
+	}
+	return nil
+}
+
+// readLock returns the lock, nil if there is none. If lock.json is damaged or
+// missing, its copy is used, so losing one copy loses nothing.
+func (s *Store) readLock() (*Lock, error) {
+	var f lockFile
+	err := s.read(lockName, &f, &f.Version)
+	if err == nil {
+		return &f.Lock, nil
+	}
+	f = lockFile{}
+	cerr := s.read(lockCopy, &f, &f.Version)
+	switch {
+	case cerr == nil:
+		return &f.Lock, nil
+	case errors.Is(err, os.ErrNotExist) && errors.Is(cerr, os.ErrNotExist):
+		return nil, nil
+	}
+	return nil, errors.Join(err, cerr)
+}
+
+// writeLock writes both copies of the lock, the main one first.
+func (s *Store) writeLock(l *Lock) error {
+	f := lockFile{Version: version, Lock: *l}
+	return errors.Join(s.write(lockName, &f), s.write(lockCopy, &f))
+}
+
+func (s *Store) write(name string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -132,7 +194,7 @@ func (s *Store) write(st *state) error {
 	if err = errors.Join(err, tmp.Close()); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp.Name(), s.path()); err != nil {
+	if err := os.Rename(tmp.Name(), s.path(name)); err != nil {
 		return err
 	}
 	dir, err := os.Open(s.dir)
@@ -142,36 +204,49 @@ func (s *Store) write(st *state) error {
 	return errors.Join(dir.Sync(), dir.Close())
 }
 
-// PIN returns the PIN record, or nil if no PIN is set.
-func (s *Store) PIN() (pin *PIN, err error) {
-	err = s.locked(func(st *state) (bool, error) {
-		pin = st.PIN
-		return false, nil
+// Lock returns the lock, or nil if no PIN is set.
+func (s *Store) Lock() (l *Lock, err error) {
+	err = s.flocked(func() error {
+		l, err = s.readLock()
+		return err
 	})
-	return pin, err
+	return l, err
 }
 
 // ErrPINExists means a PIN is already set.
 var ErrPINExists = errors.New("a PIN is already set")
 
-// CreatePIN stores the first PIN. It refuses to replace one, because every
+// CreateLock stores the first lock. It refuses to replace one, because every
 // existing credential would stop working.
-func (s *Store) CreatePIN(pin PIN) error {
-	return s.locked(func(st *state) (bool, error) {
-		if st.PIN != nil {
-			return false, ErrPINExists
+func (s *Store) CreateLock(l Lock) error {
+	return s.flocked(func() error {
+		old, err := s.readLock()
+		if err != nil {
+			return err
 		}
-		st.PIN = &pin
-		return true, nil
+		if old != nil {
+			return ErrPINExists
+		}
+		return s.writeLock(&l)
 	})
 }
 
-// ReplacePIN stores a re-wrapped PIN object after a PIN change.
-func (s *Store) ReplacePIN(pin PIN) error {
-	return s.locked(func(st *state) (bool, error) {
-		st.PIN = &pin
-		return true, nil
-	})
+// SaveLock replaces the lock: a pending PIN change, or its result.
+func (s *Store) SaveLock(l Lock) error {
+	return s.flocked(func() error { return s.writeLock(&l) })
+}
+
+// Remove deletes the user's folder and everything in it.
+func (s *Store) Remove() error {
+	f, err := os.OpenFile(s.path("flock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return fmt.Errorf("lock state: %w", err)
+	}
+	return os.RemoveAll(s.dir)
 }
 
 // Put stores a resident credential. One account has one credential per site, so

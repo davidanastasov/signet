@@ -20,7 +20,7 @@ func TestPINProofIsSingleUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	auth := bytes.Repeat([]byte("a"), AuthSize)
-	pin, err := dev.NewPIN(auth)
+	pin, err := dev.NewLock(auth)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func TestPINProofIsSingleUse(t *testing.T) {
 	}
 	var first, second error
 	err = dev.withSRK(pin.SRKName, func(s srk) error {
-		return s.withObject(pin.Wrapped, func(ph tpm2.TPMHandle, pn tpm2.TPM2BName) error {
+		return s.withPIN(pin, func(a loaded) error {
 			return s.withObject(*key, func(kh tpm2.TPMHandle, kn tpm2.TPM2BName) error {
 				policy, done, err := tpm2.PolicySession(s.conn, tpm2.TPMAlgSHA256, 16)
 				if err != nil {
@@ -40,7 +40,7 @@ func TestPINProofIsSingleUse(t *testing.T) {
 				defer func() { _ = done() }()
 				err = s.withSession(auth, func(session tpm2.Session) error {
 					_, err := tpm2.PolicySecret{
-						AuthHandle:    tpm2.AuthHandle{Handle: ph, Name: pn, Auth: session},
+						AuthHandle:    a.auth(session),
 						PolicySession: policy.Handle(),
 						NonceTPM:      policy.NonceTPM(),
 						PolicyRef:     tpm2.TPM2BNonce{Buffer: rp[:]},
@@ -78,7 +78,7 @@ func TestAttackDirectTPM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pin, err := dev.NewPIN(bytes.Repeat([]byte("a"), AuthSize))
+	pin, err := dev.NewLock(bytes.Repeat([]byte("a"), AuthSize))
 	if err != nil {
 		t.Fatal(err)
 	}

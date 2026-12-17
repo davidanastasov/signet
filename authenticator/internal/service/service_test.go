@@ -127,6 +127,35 @@ func TestOnlyRootUnblocks(t *testing.T) {
 	}
 }
 
+// Only root resets; a reset makes way for a new PIN.
+func TestOnlyRootResets(t *testing.T) {
+	s, _ := newTestService(t)
+	alice := dbus.Sender("1000")
+	if err := s.setPIN(alice, pinFD(t, "alice-pin")); err != nil {
+		t.Fatal(err)
+	}
+	if _, derr := s.makeCredential(alice, request("alice"), pinFD(t, "alice-pin")); derr != nil {
+		t.Fatal(derr)
+	}
+	wantName(t, s.reset(alice, 1000), "AccessDenied")
+	if err := s.reset(dbus.Sender("0"), 1000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(s.root, "1000")); !os.IsNotExist(err) {
+		t.Fatalf("folder still there: %v", err)
+	}
+	info, derr := s.getInfo(alice)
+	if derr != nil || info["pinSet"].Value().(bool) {
+		t.Fatalf("after reset: %v, %v", info, derr)
+	}
+	if err := s.setPIN(alice, pinFD(t, "alice-pin2")); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := s.listCredentials(alice); err != nil || len(list) != 0 {
+		t.Fatalf("after reset: %v, %v", list, err)
+	}
+}
+
 // One user's wrong PINs do not block another.
 func TestLimitIsPerUser(t *testing.T) {
 	s, sw := newTestService(t)

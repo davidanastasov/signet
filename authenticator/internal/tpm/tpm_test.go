@@ -28,12 +28,12 @@ func open(t *testing.T, s *tpmtest.SWTPM) *tpm.TPM {
 	return dev
 }
 
-// setup returns a TPM with a PIN and one key for rpA.
-func setup(t *testing.T) (*tpmtest.SWTPM, *tpm.TPM, *tpm.PINObject, *tpm.Wrapped, *ecdsa.PublicKey) {
+// setup returns a TPM with a lock and one key for rpA.
+func setup(t *testing.T) (*tpmtest.SWTPM, *tpm.TPM, *tpm.Lock, *tpm.Wrapped, *ecdsa.PublicKey) {
 	t.Helper()
 	sw := tpmtest.Start(t)
 	dev := open(t, sw)
-	pin, err := dev.NewPIN(rightPIN)
+	pin, err := dev.NewLock(rightPIN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestBlobFailsOnOtherTPM(t *testing.T) {
 		t.Fatalf("want ErrDifferentTPM, got %v", err)
 	}
 	// Ignoring the pinned SRK name, the blob itself must also be rejected.
-	otherPIN, err := other.NewPIN(rightPIN)
+	otherPIN, err := other.NewLock(rightPIN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestBlobFailsOnOtherTPM(t *testing.T) {
 	moved := *pin
 	moved.SRKName = otherPIN.SRKName
 	if err := other.CheckPIN(&moved, rightPIN); !errors.Is(err, tpm.ErrInvalidBlob) {
-		t.Fatalf("want ErrInvalidBlob for the PIN object, got %v", err)
+		t.Fatalf("want ErrInvalidBlob for the lock, got %v", err)
 	}
 }
 
@@ -135,7 +135,7 @@ func TestKeyIsBoundToRelyingParty(t *testing.T) {
 
 func TestKeyNeedsItsOwnPINObject(t *testing.T) {
 	_, dev, _, key, _ := setup(t)
-	attacker, err := dev.NewPIN(wrongPIN)
+	attacker, err := dev.NewLock(wrongPIN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,27 +176,136 @@ func TestWrongPINCountsAndLocksOut(t *testing.T) {
 	locked()
 }
 
-func TestChangePINKeepsKeys(t *testing.T) {
-	_, dev, pin, key, pub := setup(t)
-	if _, err := dev.ChangePIN(pin, wrongPIN, rightPIN); !errors.Is(err, tpm.ErrWrongPIN) {
-		t.Fatalf("want ErrWrongPIN, got %v", err)
+var newPIN = bytes.Repeat([]byte("c"), tpm.AuthSize)
+
+// keep is a save callback that keeps the pending rotation.
+func keep(p **tpm.Pending) func(*tpm.Pending) error {
+	return func(got *tpm.Pending) error { *p = got; return nil }
+}
+
+func mustSign(t *testing.T, dev *tpm.TPM, l *tpm.Lock, auth []byte, key *tpm.Wrapped, pub *ecdsa.PublicKey) {
+	t.Helper()
+	sig, err := dev.Sign(l, auth, *key, rpA, digest)
+	if err != nil || !ecdsa.VerifyASN1(pub, digest[:], sig) {
+		t.Fatalf("does not sign: %v", err)
 	}
-	newPIN := bytes.Repeat([]byte("c"), tpm.AuthSize)
-	changed, err := dev.ChangePIN(pin, rightPIN, newPIN)
+}
+
+// A PIN change keeps every key, and kills every older copy of the lock: the
+// rollback of plan 1.
+func TestRotateKeepsKeysAndRefusesRollback(t *testing.T) {
+	_, dev, old, key, pub := setup(t)
+	var pending *tpm.Pending
+	if _, err := dev.Rotate(old, wrongPIN, newPIN, keep(&pending)); !errors.Is(err, tpm.ErrWrongPIN) || pending != nil {
+		t.Fatalf("want ErrWrongPIN and nothing saved, got %v", err)
+	}
+	changed, err := dev.Rotate(old, rightPIN, newPIN, keep(&pending))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if changed.Epoch != old.Epoch+1 || pending == nil || pending.Epoch != changed.Epoch {
+		t.Fatalf("epoch %d -> %d, pending %+v", old.Epoch, changed.Epoch, pending)
+	}
+	mustSign(t, dev, changed, newPIN, key, pub)
 	if err := dev.CheckPIN(changed, rightPIN); !errors.Is(err, tpm.ErrWrongPIN) {
 		t.Fatalf("old PIN: want ErrWrongPIN, got %v", err)
 	}
-	sig, err := dev.Sign(changed, newPIN, *key, rpA, digest)
-	if err != nil || !ecdsa.VerifyASN1(pub, digest[:], sig) {
-		t.Fatalf("new PIN does not sign: %v", err)
+	for _, auth := range [][]byte{rightPIN, newPIN} {
+		if _, err := dev.Sign(old, auth, *key, rpA, digest); !errors.Is(err, tpm.ErrLockInvalid) {
+			t.Fatalf("old lock put back: want ErrLockInvalid, got %v", err)
+		}
 	}
-	// Known limitation, see docs/design.md: the old wrapped PIN object still
-	// works with the old PIN, because the TPM keeps no record of it.
-	if err := dev.CheckPIN(pin, rightPIN); err != nil {
-		t.Fatalf("documented limitation no longer holds: %v", err)
+	// The same PIN again still rotates.
+	again, err := dev.Rotate(changed, newPIN, newPIN, keep(&pending))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustSign(t, dev, again, newPIN, key, pub)
+	if err := dev.CheckPIN(changed, newPIN); !errors.Is(err, tpm.ErrLockInvalid) {
+		t.Fatalf("lock of the last epoch: want ErrLockInvalid, got %v", err)
+	}
+}
+
+// A crash after E moved: the saved pending rotation gives the new lock.
+func TestCompleteAfterCrash(t *testing.T) {
+	sw, dev, old, key, pub := setup(t)
+	var pending *tpm.Pending
+	if _, err := dev.Rotate(old, rightPIN, newPIN, keep(&pending)); err != nil {
+		t.Fatal(err)
+	}
+	sw.Reboot(t)
+	done, err := dev.Complete(old, pending)
+	if err != nil || done == nil {
+		t.Fatalf("complete: %v, %v", done, err)
+	}
+	mustSign(t, dev, done, newPIN, key, pub)
+}
+
+// A crash before E moved: the pending rotation is dropped, the old PIN stays.
+func TestCompleteBeforeIncrement(t *testing.T) {
+	_, dev, old, key, pub := setup(t)
+	var pending *tpm.Pending
+	crash := errors.New("crash")
+	_, err := dev.Rotate(old, rightPIN, newPIN, func(p *tpm.Pending) error { pending = p; return crash })
+	if !errors.Is(err, crash) {
+		t.Fatalf("want the crash, got %v", err)
+	}
+	done, err := dev.Complete(old, pending)
+	if err != nil || done != nil {
+		t.Fatalf("complete: want nothing to do, got %v, %v", done, err)
+	}
+	mustSign(t, dev, old, rightPIN, key, pub)
+}
+
+func TestLocksGetTheirOwnCounters(t *testing.T) {
+	_, dev, first, _, _ := setup(t)
+	second, err := dev.NewLock(wrongPIN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Handle == second.Handle || first.Handle < uint32(tpm.EpochFirst) || second.Handle > uint32(tpm.EpochLast) {
+		t.Fatalf("handles %#x and %#x", first.Handle, second.Handle)
+	}
+	if err := dev.CheckPIN(first, rightPIN); err != nil {
+		t.Fatal(err)
+	}
+	if err := dev.CheckPIN(second, wrongPIN); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Deleting E kills the lock and its passkeys, and leaves other locks alone.
+func TestDeleteLock(t *testing.T) {
+	_, dev, l, key, _ := setup(t)
+	other, err := dev.NewLock(wrongPIN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A lock that names another user's counter: that counter is left alone.
+	forged := *l
+	forged.Handle = other.Handle
+	if err := dev.DeleteLock(&forged); err != nil {
+		t.Fatal(err)
+	}
+	if err := dev.CheckPIN(other, wrongPIN); err != nil {
+		t.Fatalf("another user's counter was touched: %v", err)
+	}
+	if err := dev.DeleteLock(l); err != nil {
+		t.Fatal(err)
+	}
+	if err := dev.DeleteLock(l); err != nil {
+		t.Fatalf("second delete: %v", err)
+	}
+	if _, err := dev.Sign(l, rightPIN, *key, rpA, digest); !errors.Is(err, tpm.ErrLockInvalid) {
+		t.Fatalf("want ErrLockInvalid, got %v", err)
+	}
+	// The freed handle is used again.
+	again, err := dev.NewLock(rightPIN)
+	if err != nil || again.Handle != l.Handle {
+		t.Fatalf("new lock: %v, %v", again, err)
+	}
+	if _, err := dev.Sign(again, rightPIN, *key, rpA, digest); !errors.Is(err, tpm.ErrPolicy) {
+		t.Fatalf("old key under a new lock: want ErrPolicy, got %v", err)
 	}
 }
 
@@ -204,7 +313,7 @@ func TestAuthWithZeroBytesIsRejected(t *testing.T) {
 	dev := open(t, tpmtest.Start(t))
 	auth := bytes.Clone(rightPIN)
 	auth[10] = 0
-	if _, err := dev.NewPIN(auth); err == nil {
+	if _, err := dev.NewLock(auth); err == nil {
 		t.Fatal("auth value with an interior zero byte was accepted")
 	}
 }
