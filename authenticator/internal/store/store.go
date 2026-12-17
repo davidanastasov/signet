@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -186,6 +187,15 @@ func (s *Store) Put(c Credential) error {
 			kept = append(kept, old)
 		}
 		st.Credentials = append(kept, c)
+		return true, nil
+	})
+}
+
+// Delete removes a resident credential and its signature counter.
+func (s *Store) Delete(credentialID []byte) error {
+	return s.locked(func(st *state) (bool, error) {
+		st.Credentials = slices.DeleteFunc(st.Credentials, func(c Credential) bool { return bytes.Equal(c.ID, credentialID) })
+		delete(st.Counters, counterKey(credentialID))
 		return true, nil
 	})
 }

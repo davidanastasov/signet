@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"io"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -67,7 +68,7 @@ func (a *Authenticator) methods() map[string]any {
 	return map[string]any{
 		"GetInfo": a.getInfo, "FindCredentials": a.find, "MakeCredential": a.make,
 		"GetAssertion": a.assert, "SetPIN": a.setPIN, "ChangePIN": a.changePIN,
-		"ListCredentials": a.list, "Unblock": a.unblock,
+		"ListCredentials": a.list, "Unblock": a.unblock, "DeleteCredential": a.delete,
 	}
 }
 
@@ -210,6 +211,21 @@ func (a *Authenticator) changePIN(oldFD, newFD dbus.UnixFD) *dbus.Error {
 		return err
 	}
 	a.pin = newPIN
+	return nil
+}
+
+func (a *Authenticator) delete(id []byte, pinFD dbus.UnixFD) *dbus.Error {
+	pin := readPIN(pinFD)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	i := slices.IndexFunc(a.creds, func(c credential) bool { return bytes.Equal(c.id, id) })
+	if i < 0 {
+		return fail("NoCredentials")
+	}
+	if err := a.check(pin); err != nil {
+		return err
+	}
+	a.creds = slices.Delete(a.creds, i, i+1)
 	return nil
 }
 

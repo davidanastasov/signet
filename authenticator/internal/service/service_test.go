@@ -211,3 +211,33 @@ func TestInterfaceMatchesXML(t *testing.T) {
 		}
 	}
 }
+
+// Deleting takes the owner's PIN and only reaches the caller's own passkeys.
+func TestDeleteCredential(t *testing.T) {
+	s, _ := newTestService(t)
+	alice, bob := dbus.Sender("1000"), dbus.Sender("1001")
+	for sender, pin := range map[dbus.Sender]string{alice: "alice-pin", bob: "bob-pin1"} {
+		if err := s.setPIN(sender, pinFD(t, pin)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	made, derr := s.makeCredential(alice, request("alice"), pinFD(t, "alice-pin"))
+	if derr != nil {
+		t.Fatal(derr)
+	}
+	id := made["credentialId"].Value().([]byte)
+
+	wantName(t, s.deleteCredential(bob, id, pinFD(t, "bob-pin1")), "NoCredentials")
+	wantName(t, s.deleteCredential(alice, id, pinFD(t, "wrong-pin")), "PinInvalid")
+	wantName(t, s.deleteCredential(alice, id, pinFD(t, "")), "InvalidRequest")
+	if list, _ := s.listCredentials(alice); len(list) != 1 {
+		t.Fatalf("refused deletes removed the passkey: %v", list)
+	}
+	if err := s.deleteCredential(alice, id, pinFD(t, "alice-pin")); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := s.listCredentials(alice); len(list) != 0 {
+		t.Fatalf("still listed: %v", list)
+	}
+	wantName(t, s.deleteCredential(alice, id, pinFD(t, "alice-pin")), "NoCredentials")
+}

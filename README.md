@@ -49,6 +49,7 @@ logged-in user must not have that access: see [Machine setup](docs/overview.md#m
 | `signet list` | Lists your passkeys: date, site, account, credential ID | user |
 | `signet create [-rk] RPID USER` | Creates a test credential for a site ID (`-rk`: discoverable) | user |
 | `signet sign RPID [ID [PUBKEY]]` | Signs in with a test credential and checks the signature | user |
+| `signet delete ID` | Deletes one of your passkeys (ID from `signet list`); asks for the PIN. The site keeps its copy of the public key | user |
 | `sudo signet unblock USER` | Allows PIN entry again for USER (a name or user ID) after 8 wrong PINs in a row | root |
 
 Each user has their own PIN and passkeys; one user cannot see or use another's. Of the make targets, `make install`

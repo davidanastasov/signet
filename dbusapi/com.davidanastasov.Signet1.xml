@@ -36,6 +36,10 @@
     <method name="ListCredentials">
       <arg name="credentials" type="aa{sv}" direction="out"></arg>
     </method>
+    <method name="DeleteCredential">
+      <arg name="credentialId" type="ay" direction="in"></arg>
+      <arg name="pin" type="h" direction="in"></arg>
+    </method>
     <method name="Unblock">
       <arg name="uid" type="u" direction="in"></arg>
     </method>

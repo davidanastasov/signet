@@ -4,8 +4,6 @@ Signet is a TPM-backed passkey platform authenticator for Linux. A passkey is a 
 wraps. The key never leaves the machine, and the TPM itself refuses to sign without the user's PIN or for another
 site. Browsers see a built-in (platform) authenticator, not a fake USB security key.
 
-Installs of the earlier tpm-passkey version are migrated by `make install`.
-
 Related: [design.md](design.md) (decisions, threats, limits, comparisons) and
 [integrations.md](integrations.md) (browser path, credentialsd, other clients).
 
@@ -46,6 +44,7 @@ and interface: `com.davidanastasov.Signet1`. Object path: `/com/davidanastasov/S
 | `SetPIN` | 1 | First PIN of the calling user |
 | `ChangePIN` | 2 (old, new) | Change the PIN; passkeys keep working |
 | `ListCredentials` | | The caller's own passkeys |
+| `DeleteCredential(credentialId)` | 1 | Delete one of the caller's passkeys |
 | `Unblock(uid)` | | Root only: clear a user's count of wrong PINs |
 
 The request fields are in [integrations.md](integrations.md#the-interface-for-other-clients).

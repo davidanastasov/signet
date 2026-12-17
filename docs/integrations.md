@@ -69,6 +69,7 @@ Requests and answers are `a{sv}` dictionaries:
 | `GetAssertion` | `rpId*`, `clientDataHash*`, `credentialId*`; then the PIN pipe | `credentialId`, `authData`, `signature` (ASN.1 DER ECDSA), `userHandle` (resident only) |
 | `SetPIN`, `ChangePIN` | PIN pipe(s) as `h` | |
 | `ListCredentials` | | per credential `credentialId`, `rpId`, `userName`, `userDisplayName`, `created` (Unix time) |
+| `DeleteCredential` | `credentialId` (`ay`); then the PIN pipe | `NoCredentials` if the caller has no passkey with this ID; checked before the PIN |
 
 Errors (`com.davidanastasov.Signet1.Error.*`): `NoCredentials`, `CredentialExcluded`, `NotSupported`, `InvalidRequest`,
 `PinNotSet`, `PinExists`, `PinPolicy`, `PinInvalid`, `Blocked` (per-user limit), `PinBlocked` (TPM lockout),

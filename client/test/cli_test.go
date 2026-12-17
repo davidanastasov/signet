@@ -93,7 +93,7 @@ func report(attack, outcome, detail string) {
 func TestCLI(t *testing.T) {
 	d := deploy(t)
 	dir := t.TempDir()
-	program, _ := fakes.Pinentry(t, dir, pin, pin)
+	program, _ := fakes.Pinentry(t, dir, pin, pin, pin)
 	cli := func(args ...string) string {
 		t.Helper()
 		cmd := exec.Command(build(t, "../cmd/signet"), args...)
@@ -117,6 +117,12 @@ func TestCLI(t *testing.T) {
 	}
 	if out := cli("status"); !strings.Contains(out, "PIN set:            true") {
 		t.Fatalf("status: %s", out)
+	}
+	if out := cli("delete", m[1]); !strings.Contains(out, "deleted: "+rpID+"  alice") {
+		t.Fatalf("delete: %s", out)
+	}
+	if out := cli("list"); strings.Contains(out, rpID) {
+		t.Fatalf("list after delete: %s", out)
 	}
 }
 

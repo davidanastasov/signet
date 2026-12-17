@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"os/user"
+	"slices"
 	"strconv"
 
 	"davidanastasov.com/signet/dbusapi"
@@ -30,6 +32,7 @@ const usage = `usage:
   signet list                        your passkeys
   signet create [-rk] RPID USER      create a credential
   signet sign RPID [ID [PUBKEY]]     sign in, and check the signature
+  signet delete ID                   delete a passkey (ID from signet list)
   signet unblock USER                (root) allow PIN entry again after too many wrong PINs
 `
 
@@ -78,6 +81,10 @@ func run(ctx context.Context, args []string) error {
 	case "sign":
 		if len(args) >= 2 && len(args) <= 4 {
 			return a.sign(ctx, args[1:])
+		}
+	case "delete":
+		if len(args) == 2 {
+			return a.delete(ctx, args[1])
 		}
 	case "unblock":
 		if len(args) == 2 {
@@ -137,6 +144,33 @@ func (a *app) list(ctx context.Context) error {
 }
 
 var b64 = base64.RawURLEncoding
+
+func (a *app) delete(ctx context.Context, arg string) error {
+	id, err := b64.DecodeString(arg)
+	if err != nil {
+		return err
+	}
+	list, err := a.c.List(ctx)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(list, func(c dbusapi.Credential) bool { return bytes.Equal(c.CredentialID, id) })
+	if i < 0 {
+		return errors.New("no passkey with this ID; see signet list")
+	}
+	dialogs, err := a.dialogs()
+	if err != nil {
+		return err
+	}
+	c := list[i]
+	err = prompt.Verify(ctx, dialogs, prompt.Ceremony{Delete: true, RPID: c.RPID, Account: c.UserName}, func(pin string) error {
+		return a.c.DeleteCredential(ctx, id, pin)
+	})
+	if err == nil {
+		fmt.Printf("deleted: %s  %s\n", c.RPID, c.UserName)
+	}
+	return err
+}
 
 func (a *app) create(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("create", flag.ContinueOnError)

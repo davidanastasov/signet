@@ -5,10 +5,12 @@
 package service
 
 import (
+	"bytes"
 	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -60,14 +62,15 @@ func (s *Service) Serve(conn *dbus.Conn) error {
 // methods are the calls of the interface.
 func (s *Service) methods() map[string]any {
 	return map[string]any{
-		"GetInfo":         s.getInfo,
-		"FindCredentials": s.findCredentials,
-		"MakeCredential":  s.makeCredential,
-		"GetAssertion":    s.getAssertion,
-		"SetPIN":          s.setPIN,
-		"ChangePIN":       s.changePIN,
-		"ListCredentials": s.listCredentials,
-		"Unblock":         s.unblock,
+		"GetInfo":          s.getInfo,
+		"FindCredentials":  s.findCredentials,
+		"MakeCredential":   s.makeCredential,
+		"GetAssertion":     s.getAssertion,
+		"SetPIN":           s.setPIN,
+		"ChangePIN":        s.changePIN,
+		"ListCredentials":  s.listCredentials,
+		"Unblock":          s.unblock,
+		"DeleteCredential": s.deleteCredential,
 	}
 }
 
@@ -317,6 +320,32 @@ func (s *Service) listCredentials(sender dbus.Sender) (out []map[string]dbus.Var
 		return err
 	})
 	return out, derr
+}
+
+// deleteCredential removes one of the caller's passkeys. It takes the PIN, so
+// a program running as the user cannot quietly delete passkeys.
+func (s *Service) deleteCredential(sender dbus.Sender, id []byte, pinFD dbus.UnixFD) *dbus.Error {
+	pin, err := readPIN(pinFD)
+	if err != nil {
+		return dbusError(err)
+	}
+	return s.serve("DeleteCredential", sender, func(u *user) error {
+		list, err := u.store.List("")
+		if err != nil {
+			return err
+		}
+		// Checked before the PIN: the list is no secret, and a missing ID should not cost an attempt.
+		if !slices.ContainsFunc(list, func(c store.Credential) bool { return bytes.Equal(c.ID, id) }) {
+			return webauthn.ErrNoCredentials
+		}
+		if pin == "" {
+			return webauthn.ErrNotVerified
+		}
+		if err := u.vault.CheckPIN(pin); err != nil {
+			return err
+		}
+		return u.store.Delete(id)
+	})
 }
 
 var errNotRoot = errors.New("only root may unblock")

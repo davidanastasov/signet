@@ -261,6 +261,7 @@ No result tables; each test states what it shows. `authenticator/test`, `authent
 | `TestAttackOtherProcess` (D-Bus) | A program of the user calls the service with guesses: no dialog, `PinInvalid` until 8, then `Blocked` |
 | `TestDBusUserLimit`, `TestUserLimit`, `TestLimitIsPerUser`, `TestOnlyRootUnblocks` | The per-user limit, `triesLeft`, persistence across restart, root-only unblock, separation between users |
 | `TestUsersAreSeparate` | Another user, even with the first user's key and PIN, gets `NoCredentials` |
+| `TestDeleteCredential` | Deleting needs the owner's PIN (a wrong one counts as a failure) and reaches only the caller's passkeys |
 | `TestAttackCache` | A second request right after a success is refused without a PIN |
 | `TestAttackProbe` | A call without a PIN pipe never signs. `FindCredentials` lists account names without a PIN, to the caller's own user only |
 | `TestPINNotOnTheBus` | A bus monitor sees the call but not the PIN |
@@ -314,6 +315,8 @@ Each was checked against the code and tests.
 - **Chromium certificate check** probes a second connection (above).
 - **Memory.** Go cannot wipe strings. Mitigations: `PR_SET_DUMPABLE=0` (in `signetd`, `signet`, `signet-host`), no swap, no
   core dumps, exit when idle. Root can read everything.
+- **Deleting** a passkey (`DeleteCredential`, `signet delete`) takes the PIN, so a program running as the user cannot
+  quietly delete passkeys. It removes the local copy only: sites are not told (no Signal API).
 - **Recovery.** Losing the TPM, or forgetting the PIN, loses every passkey. There is no reset command; root removes
   `/var/lib/signet/<uid>`. Each site needs a second way to sign in.
 - **Coverage.** No iframes, no autofill (conditional mediation), no related origins, no fingerprint or face, no

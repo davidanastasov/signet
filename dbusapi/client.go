@@ -228,6 +228,11 @@ func (c *Client) List(ctx context.Context) ([]Credential, error) {
 	return out, a.err
 }
 
+// DeleteCredential deletes one of the caller's passkeys. A refused PIN returns WrongPIN.
+func (c *Client) DeleteCredential(ctx context.Context, id []byte, pin string) error {
+	return c.wrongPIN(ctx, c.CallWithPINs(ctx, "DeleteCredential", nil, []any{id}, pin))
+}
+
 // Unblock allows PIN entry again for a user after too many wrong PINs.
 func (c *Client) Unblock(ctx context.Context, uid uint32) error {
 	return c.Call(ctx, "Unblock", nil, uid)

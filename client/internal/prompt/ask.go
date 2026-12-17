@@ -18,6 +18,7 @@ const maxTries = 3
 // Ceremony is what the user is asked to approve.
 type Ceremony struct {
 	Register bool
+	Delete   bool
 	RPID     string
 	Account  string // may be empty
 }
@@ -28,6 +29,9 @@ func Verify(ctx context.Context, dialogs Pinentry, c Ceremony, try func(pin stri
 	verb, button := "Sign in to", "Sign in"
 	if c.Register {
 		verb, button = "Create a passkey for", "Create"
+	}
+	if c.Delete {
+		verb, button = "Delete your passkey for", "Delete"
 	}
 	// The site comes first and alone on its line: it is what the user must check.
 	d := Dialog{Description: fmt.Sprintf("%s\n%s", verb, clean(c.RPID)), OK: button}
