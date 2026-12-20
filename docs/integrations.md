@@ -64,7 +64,7 @@ Requests and answers are `a{sv}` dictionaries:
 | Method | In (`*` required) | Out |
 | --- | --- | --- |
 | `GetInfo` | | `aaguid`, `algorithms`, `pinSet`, `blocked`, `triesLeft`, `residentKey`, `userVerification`, `scheme` (`epoch`) |
-| `FindCredentials` | `rpId`, `allowList` (`aay`, empty means any) | per match `credentialId`, `account` |
+| `FindCredentials` | `rpId`, `allowList` (`aay`, empty means any) | per match `credentialId`, `account`, and as registered `userName`, `userDisplayName`, `rpName` (empty when unknown) |
 | `MakeCredential` | `rpId*`, `clientDataHash*` (32 bytes), `userId*` (1 to 64 bytes), `algorithms*` (must include -7), `rpName`, `userName`, `userDisplayName`, `residentKey`, `excludeList`; then the PIN pipe | `credentialId`, `authData`, `attestationObject`, `publicKey` (SPKI DER) |
 | `GetAssertion` | `rpId*`, `clientDataHash*`, `credentialId*`; then the PIN pipe | `credentialId`, `authData`, `signature` (ASN.1 DER ECDSA), `userHandle` (resident only) |
 | `SetPIN`, `ChangePIN` | PIN pipe(s) as `h` | |

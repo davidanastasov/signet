@@ -21,13 +21,14 @@ func TestTypedClient(t *testing.T) {
 
 	reg, err := d.client.MakeCredential(ctx, dbusapi.MakeCredentialRequest{
 		RPID: "shop.example", ClientDataHash: hash[:], UserID: []byte("u1"), UserName: "eve",
-		ResidentKey: true, Algorithms: []int64{-7},
+		RPName: "Shop", DisplayName: "Eve Example", ResidentKey: true, Algorithms: []int64{-7},
 	}, pin)
 	if err != nil {
 		t.Fatal(err)
 	}
 	found, err := d.client.Find(ctx, "shop.example", nil)
-	if err != nil || len(found) != 1 || !slices.Equal(found[0].CredentialID, reg.CredentialID) || found[0].Name != "eve" {
+	if err != nil || len(found) != 1 || !slices.Equal(found[0].CredentialID, reg.CredentialID) || found[0].Name != "eve" ||
+		found[0].UserName != "eve" || found[0].DisplayName != "Eve Example" || found[0].RPName != "Shop" {
 		t.Fatalf("Find: %+v, %v", found, err)
 	}
 

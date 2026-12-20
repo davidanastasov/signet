@@ -3,9 +3,9 @@
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import { deploy, line, main, pin, start, until } from "./lib.mjs";
+import { deploy, inChooser, line, main, pick, pin, start, until } from "./lib.mjs";
 
-const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, open }) => {
+const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, open, browser }) => {
   const url = await line(start(join(bin, "rp"), [], { env }).stdout);
   const attempt = await open(url);
   const check = async (what, code, want) => {
@@ -59,6 +59,36 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   console.log(`${name}: ok: abort closes the dialog`);
   answers(pin);
   await check("login after abort", "login()", { ok: true, uv: true, count: 4 });
+
+  // A second account on the site: the extension's window asks which one, then the PIN.
+  answers(pin);
+  const bob = await attempt(`navigator.credentials.create({publicKey: {challenge: new Uint8Array(32), rp: {name: "Test"},
+    user: {id: new Uint8Array([2]), name: "bob", displayName: "Bob Builder"}, pubKeyCredParams: [{type: "public-key", alg: -7}],
+    authenticatorSelection: {residentKey: "required", userVerification: "required"}}}).then((c) => c.type)`);
+  assert.equal(bob, "public-key");
+  answers(pin);
+  const dialogsBefore = readFileSync(join(home, "log"), "utf8").length;
+  const chosen = attempt("login()");
+  const shown = await browser.chooser(pick("Alice"));
+  assert.deepEqual(shown, { site: "to sign in to Test (localhost)", accounts: [["A", "Alice", "alice"], ["BB", "Bob Builder", "bob"]] });
+  assert.deepEqual(await chosen, { ok: true, uv: true, count: 5 });
+  const dialogs = readFileSync(join(home, "log"), "utf8").slice(dialogsBefore);
+  assert.match(dialogs, /SETDESC Sign in to localhost%0AAccount: alice\n/);
+  assert.doesNotMatch(dialogs, /bob|CONFIRM/);
+  console.log(`${name}: ok: account chosen in the extension's window, then the PIN`);
+  // Closing it is a cancel: as with pinentry, the request goes to the browser's own
+  // WebAuthn, which has no authenticator here; it is aborted after a moment.
+  answers(pin);
+  const before = daemon.log.length;
+  const closed = attempt(`new Promise((resolve, reject) => {
+    const c = new AbortController();
+    setTimeout(() => c.abort(), 3000);
+    post("/login/begin").then((o) => navigator.credentials.get({publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(o.publicKey), signal: c.signal})).then(resolve, reject);
+  })`);
+  await browser.chooser(inChooser("window.close()"));
+  assert.ok(["NotAllowedError", "AbortError"].includes((await closed).exception));
+  assert.doesNotMatch(daemon.log.slice(before), /method=GetAssertion/, "a closed chooser reached the service");
+  console.log(`${name}: ok: closing the chooser cancels`);
 
   // A first hint of "security-key" or "hybrid" goes to the browser's own WebAuthn,
   // which has no authenticator here; the request is aborted after a moment.

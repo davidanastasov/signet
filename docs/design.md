@@ -302,6 +302,16 @@ user, and otherwise hands the request back to the browser.
   the two apart and intercept only the page's would pass.
 - `cert.mjs` clicks through a warning page in both browsers and checks that no dialog appears.
 
+Account choice. A sign-in that finds several passkeys for the site asks which one before the PIN. The host sends the
+extension a question on the same native-messaging port, `{"choose": {rpId, rpName, accounts}}`, and waits for
+`{"choice": index}`, or `{"choice": null}` when the user closed the window. The extension shows a popup window of its own
+page (`chooser.html`): the site can neither draw into it nor script it, and names are set only as text. One passkey
+goes straight to the PIN dialog. The names come from the site at registration (`FindCredentials` returns them), so the
+host cleans them as for the PIN dialog. The site is shown by its RP ID as well as its stored name, because the name
+is only what the site claimed. The chooser is not a trust boundary: it sees no secret, and a forged one could only pick
+an account, which the PIN dialog then names. Closing it is a cancel, which hands the request to the browser's own
+WebAuthn, as cancelling the PIN dialog does. The CLI still offers accounts one at a time in pinentry.
+
 ## The threats the attack tests cover
 
 No result tables; each test states what it shows. `authenticator/test`, `authenticator/internal/*`, `client/test`,
@@ -334,7 +344,7 @@ No result tables; each test states what it shows. `authenticator/test`, `authent
 | `TestWrongRPIDFails`, `TestRejectsBadRequests` | Right ID for the wrong site finds nothing; malformed IDs are ignored; bad requests never reach the PIN check |
 | `TestRPID`, `TestBadRequests` (`nativehost`) | The RP ID and origin rules; bad requests are answered without touching the bus |
 | `TestAttackRunsNativeHost` (`client/test`) | A program that starts `signet-host` can claim any origin. The user then sees a dialog naming that site, and the PIN is still needed |
-| `run.mjs` (browser) | Forged origin, other site's RP ID, abort closes the dialog and never reaches the service, exclude list, cancel |
+| `run.mjs` (browser) | Forged origin, other site's RP ID, abort closes the dialog and never reaches the service, exclude list, cancel; the account chosen in the extension's window is the one signed with, and closing the window reaches no service |
 | `cert.mjs` (browser) | No passkeys after clicking through a certificate warning |
 
 ## Known limitations and open options

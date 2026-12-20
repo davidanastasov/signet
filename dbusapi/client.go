@@ -66,7 +66,10 @@ type Info struct {
 // Account is a passkey offered for a site.
 type Account struct {
 	CredentialID []byte
-	Name         string
+	Name         string // UserName, else DisplayName
+	UserName     string
+	DisplayName  string
+	RPName       string
 }
 
 type MakeCredentialRequest struct {
@@ -152,7 +155,8 @@ func (c *Client) Find(ctx context.Context, rpID string, allow [][]byte) ([]Accou
 	a := &answer{}
 	for i, m := range list {
 		a.in = m
-		out[i] = Account{get[[]byte](a, "credentialId", true), get[string](a, "account", true)}
+		out[i] = Account{get[[]byte](a, "credentialId", true), get[string](a, "account", true),
+			get[string](a, "userName", false), get[string](a, "userDisplayName", false), get[string](a, "rpName", false)}
 	}
 	return out, a.err
 }

@@ -143,6 +143,9 @@ type GetAssertionRequest struct {
 type Account struct {
 	CredentialID []byte
 	Name         string // empty for credentials that are not resident
+	UserName     string
+	DisplayName  string
+	RPName       string
 }
 
 // Find lists the credentials that can sign in to a site. An empty allow list
@@ -158,7 +161,7 @@ func (a *Authenticator) Find(rpID string, allow [][]byte) ([]Account, error) {
 	}
 	out := make([]Account, len(found))
 	for i, c := range found {
-		out[i] = Account{c.id, c.account}
+		out[i] = Account{c.id, accountName(c.userName, c.displayName), c.userName, c.displayName, c.rpName}
 	}
 	return out, nil
 }
@@ -207,10 +210,12 @@ func (a *Authenticator) GetAssertion(req GetAssertionRequest, pin string) (*GetA
 
 // candidate is a credential that may answer a request.
 type candidate struct {
-	id      []byte
-	key     tpm.Wrapped
-	userID  []byte
-	account string
+	id          []byte
+	key         tpm.Wrapped
+	userID      []byte
+	userName    string
+	displayName string
+	rpName      string
 }
 
 // find returns the credentials for a site, limited to a list of IDs if given.
@@ -226,7 +231,7 @@ func (a *Authenticator) find(rpID string, rpIDHash [32]byte, ids [][]byte) ([]ca
 			continue
 		}
 		if a.keys.Owns(c.Key, rpIDHash) {
-			out = append(out, candidate{c.ID, c.Key, c.UserID, accountName(c.UserName, c.DisplayName)})
+			out = append(out, candidate{c.ID, c.Key, c.UserID, c.UserName, c.DisplayName, c.RPName})
 		}
 	}
 	for _, id := range ids {

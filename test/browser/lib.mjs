@@ -41,12 +41,26 @@ export async function until(what, check) {
   throw new Error(`timed out waiting for ${what}`);
 }
 
-// A browser is { open(url), evaluate(expression), close() }.
+// A browser is { open(url), evaluate(expression), chooser(expression), close() }.
+// chooser runs an expression in the account chooser window once it is open.
+
+// Run in the chooser: what it shows, then a click on the account named, or a
+// close. The action waits a moment so the answer leaves first.
+export const inChooser = (action) => `(() => {
+  const cards = [...document.querySelectorAll(".card")];
+  if (!cards.length) return null;
+  const shown = { site: document.querySelector(".site").textContent, accounts: cards.map((c) => c.innerText.split("\\n")) };
+  setTimeout(() => { ${action} }, 50);
+  return JSON.stringify(shown);
+})()`;
+export const pick = (name) => inChooser(`[...document.querySelectorAll(".card")].find((c) => c.querySelector(".name").textContent === ${JSON.stringify(name)}).click()`);
 
 async function firefox(home, env) {
   const profile = join(home, "profile");
   mkdirSync(profile);
-  const child = start("firefox", ["--headless", "--no-remote", "--profile", profile, "--remote-debugging-port", "0"], { env });
+  // System access lets the test reach the extension's own pages (the account chooser).
+  const child = start("firefox", ["--headless", "--no-remote", "--profile", profile, "--remote-debugging-port", "0"],
+    { env: { ...env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1" } });
   const base = await line(child.stderr, /WebDriver BiDi listening on (ws:\/\/\S+)/);
   const ws = new WebSocket(`${base}/session`);
   await new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = reject)));
@@ -61,6 +75,18 @@ async function firefox(home, env) {
       const r = await send("script.evaluate", { expression, target: { context }, awaitPromise: true, userActivation: true });
       if (r.type !== "success") throw new Error(JSON.stringify(r.exceptionDetails));
       return r.result.value;
+    },
+    chooser: async (expression) => {
+      let shown;
+      await until("the chooser", async () => {
+        const { contexts } = await send("browsingContext.getTree", {});
+        const chooser = contexts.find((c) => c.url.includes("/chooser.html"));
+        if (!chooser) return false;
+        const r = await send("script.evaluate", { expression, target: { context: chooser.context }, awaitPromise: false }).catch(() => null);
+        shown = r?.result?.value;
+        return typeof shown === "string";
+      });
+      return JSON.parse(shown);
     },
     // Clicks through a certificate warning as a user would: Advanced, then Accept the Risk.
     clickThrough: async (url) => {
@@ -105,6 +131,20 @@ async function brave(home, env) {
       const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: true }, sessionId);
       if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
       return r.result.value;
+    },
+    chooser: async (expression) => {
+      let shown;
+      await until("the chooser", async () => {
+        const { targetInfos } = await send("Target.getTargets", {});
+        const chooser = targetInfos.find((t) => t.type === "page" && t.url.includes("/chooser.html"));
+        if (!chooser) return false;
+        const { sessionId: s } = await send("Target.attachToTarget", { targetId: chooser.targetId, flatten: true });
+        const r = await send("Runtime.evaluate", { expression, returnByValue: true }, s).catch(() => null);
+        await send("Target.detachFromTarget", { sessionId: s }).catch(() => {});
+        shown = r?.result?.value;
+        return typeof shown === "string";
+      });
+      return JSON.parse(shown);
     },
     // Clicks through a certificate warning, through the warning page's own controller.
     clickThrough: async (url) => {

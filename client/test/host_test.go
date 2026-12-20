@@ -11,7 +11,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"strings"
 	"testing"
 
 	"github.com/godbus/dbus/v5"
@@ -21,7 +20,8 @@ import (
 
 // runHost sends one request to the real native host, as the extension does, and
 // returns its answer. Stdin stays open until the answer: closing it cancels.
-func runHost(t *testing.T, d *deployment, pinentry, msg string) []byte {
+// A question from the host goes to choose, whose reply is sent back.
+func runHost(t *testing.T, d *deployment, pinentry, msg string, choose ...func(question []byte) string) []byte {
 	t.Helper()
 	cmd := exec.Command(build(t, "../cmd/signet-host"))
 	cmd.Env = d.env("SIGNET_PINENTRY=" + pinentry)
@@ -37,32 +37,45 @@ func runHost(t *testing.T, d *deployment, pinentry, msg string) []byte {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	if err := binary.Write(in, binary.NativeEndian, uint32(len(msg))); err != nil { //nolint:gosec // short
-		t.Fatal(err)
+	send := func(msg string) {
+		if err := binary.Write(in, binary.NativeEndian, uint32(len(msg))); err != nil { //nolint:gosec // short
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(in, msg); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := io.WriteString(in, msg); err != nil {
-		t.Fatal(err)
+	send(msg)
+	for {
+		var size uint32
+		if err := binary.Read(out, binary.NativeEndian, &size); err != nil {
+			t.Fatal(err)
+		}
+		answer := make([]byte, size)
+		if _, err := io.ReadFull(out, answer); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.HasPrefix(answer, []byte(`{"choose":`)) {
+			_ = in.Close()
+			return answer
+		}
+		if len(choose) == 0 {
+			t.Fatalf("unexpected question %s", answer)
+		}
+		send(choose[0](answer))
+		choose = choose[1:]
 	}
-	var size uint32
-	if err := binary.Read(out, binary.NativeEndian, &size); err != nil {
-		t.Fatal(err)
-	}
-	answer := make([]byte, size)
-	if _, err := io.ReadFull(out, answer); err != nil {
-		t.Fatal(err)
-	}
-	_ = in.Close()
-	return answer
 }
 
-// Two accounts on one site: the host offers both, one at a time, and signs with
-// the one chosen. A passkey for another site is never offered.
-func TestHostChoosesAccount(t *testing.T) {
-	d := deploy(t)
+func registerAccounts(t *testing.T, d *deployment) map[string]*ecdsa.PublicKey {
+	t.Helper()
 	keys := map[string]*ecdsa.PublicKey{}
-	for _, a := range []struct{ rp, user string }{{rpID, "alice"}, {rpID, "bob"}, {"other.example", "carol"}} {
+	for _, a := range []struct{ rp, user, display string }{
+		{rpID, "alice", "Alice Liddell"}, {rpID, "bob", ""}, {"other.example", "carol", "Carol"},
+	} {
 		req := makeRequest()
 		req["rpId"], req["userId"], req["userName"] = a.rp, []byte("id-"+a.user), a.user
+		req["rpName"], req["userDisplayName"] = "Example\u202e Shop", a.display
 		var made map[string]dbus.Variant
 		if err := d.call("MakeCredential", &made, []any{req}, pin); err != nil {
 			t.Fatal(err)
@@ -73,12 +86,28 @@ func TestHostChoosesAccount(t *testing.T) {
 		}
 		keys[a.user] = pub.(*ecdsa.PublicKey)
 	}
+	return keys
+}
 
-	// Alice: "Next". Bob: "Use this account". Then the PIN.
+const getRequest = `{"command":"get","origin":"https://` + rpID + `","options":{"challenge":"AAAA","rpId":"` + rpID + `"}}`
+
+// Two accounts on one site: the host asks the extension which one, then the PIN,
+// and signs with the one chosen. A passkey for another site is never offered.
+func TestHostChoosesAccount(t *testing.T) {
+	d := deploy(t)
+	keys := registerAccounts(t, d)
+
 	dir := t.TempDir()
-	program, log := fakes.Pinentry(t, dir, "NOTOK", "OK", pin)
-	answer := runHost(t, d, program,
-		`{"command":"get","origin":"https://`+rpID+`","options":{"challenge":"AAAA","rpId":"`+rpID+`"}}`)
+	program, log := fakes.Pinentry(t, dir, pin)
+	answer := runHost(t, d, program, getRequest, func(question []byte) string {
+		// Names from the site arrive cleaned of direction-changing characters.
+		want := `{"choose":{"rpId":"` + rpID + `","rpName":"Example Shop","accounts":[` +
+			`{"userName":"alice","displayName":"Alice Liddell"},{"userName":"bob","displayName":""}]}}`
+		if string(question) != want {
+			t.Errorf("question %s\nwant     %s", question, want)
+		}
+		return `{"choice":1}`
+	})
 
 	var rsp struct {
 		Result struct {
@@ -115,13 +144,31 @@ func TestHostChoosesAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Account: alice (1 of 2)", "Account: bob (2 of 2)", "Sign in to example.com%0AAccount: bob\n"} {
-		if !bytes.Contains(dialogs, []byte(want)) {
-			t.Errorf("no dialog with %q:\n%s", want, dialogs)
-		}
+	if want := "Sign in to example.com%0AAccount: bob\n"; !bytes.Contains(dialogs, []byte(want)) {
+		t.Errorf("no dialog with %q:\n%s", want, dialogs)
 	}
-	if strings.Contains(string(dialogs), "carol") {
-		t.Errorf("another site's account was offered:\n%s", dialogs)
+	if bytes.Contains(dialogs, []byte("CONFIRM")) {
+		t.Errorf("pinentry was asked to choose:\n%s", dialogs)
+	}
+}
+
+// Closing the chooser, or an answer that names no account, ends the request
+// before any PIN dialog.
+func TestHostChooserRefused(t *testing.T) {
+	d := deploy(t)
+	registerAccounts(t, d)
+	for reply, wantName := range map[string]string{`{"choice":null}`: "NotAllowedError", `{"choice":2}`: "TypeError", `{"choice":-1}`: "TypeError"} {
+		program, log := fakes.Pinentry(t, t.TempDir(), pin)
+		answer := runHost(t, d, program, getRequest, func([]byte) string { return reply })
+		var rsp struct {
+			Error *struct{ Name string } `json:"error"`
+		}
+		if err := json.Unmarshal(answer, &rsp); err != nil || rsp.Error == nil || rsp.Error.Name != wantName {
+			t.Errorf("%s: host answered %s (%v), want %s", reply, answer, err, wantName)
+		}
+		if dialogs, _ := os.ReadFile(log); bytes.Contains(dialogs, []byte("GETPIN")) {
+			t.Errorf("%s: a PIN dialog was shown:\n%s", reply, dialogs)
+		}
 	}
 }
 
