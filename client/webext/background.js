@@ -79,7 +79,7 @@ function openChooser(question, tab, reply) {
     },
   });
   // Tall enough for the accounts, up to a point; the list scrolls beyond it.
-  const width = 410, height = Math.min(640, 250 + 78 * question.accounts.length);
+  const width = 410, height = Math.min(660, 274 + 78 * question.accounts.length);
   api.windows.get(tab.windowId)
     .then((w) => ({ left: Math.round(w.left + (w.width - width) / 2), top: Math.round(w.top + (w.height - height) / 3) }))
     .catch(() => ({}))
