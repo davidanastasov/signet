@@ -65,8 +65,16 @@ const choosers = new Map(); // id -> { question, choose }
 function openChooser(question, tab, reply) {
   const id = crypto.randomUUID();
   let windowId;
+  // The window can close before its page connects, so a closed port alone would miss it.
+  const removed = (closed) => {
+    if (closed !== windowId) return;
+    windowId = undefined;
+    choosers.get(id)?.choose(null);
+  };
+  api.windows.onRemoved.addListener(removed);
   const close = () => {
     choosers.delete(id);
+    api.windows.onRemoved.removeListener(removed);
     if (windowId !== undefined) api.windows.remove(windowId).catch(() => {});
     windowId = undefined;
   };
