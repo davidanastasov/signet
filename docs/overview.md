@@ -23,7 +23,7 @@ signet (CLI) ---------------+--> pinentry (PIN dialog)
 | `signet` | Command line client: PIN, list, create, sign, delete, unblock, reset. Same dialogs and same D-Bus calls as the host. |
 | Extension | Replaces `navigator.credentials.create/get` for passkeys on top-level pages and passes requests to the host. Chromium and Firefox. |
 | `dbusapi` | The contract between service and clients: names, interface XML, PIN pipe, typed Go client. |
-| pinentry | The PIN dialog program, as GnuPG uses it. `SIGNET_PINENTRY` names one; otherwise the first graphical one that starts. |
+| pinentry | The PIN dialog program, as GnuPG uses it. The first graphical one that starts; test builds (`-tags signettest`) take `SIGNET_PINENTRY`. |
 
 The service cannot open windows on a user's desktop, so the clients ask for the PIN. They pass it in a pipe: the
 reading end goes as a D-Bus Unix file descriptor, so the PIN is never part of a bus message

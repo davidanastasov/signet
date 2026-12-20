@@ -22,11 +22,11 @@ type Pinentry struct {
 	Program string
 }
 
-// FindPinentry returns the program named by SIGNET_PINENTRY, or the first
-// graphical pinentry that starts. Being installed is not enough: distributions
-// ship several in one package, and some lack their libraries.
+// FindPinentry returns the first graphical pinentry that starts. Being
+// installed is not enough: distributions ship several in one package, and some
+// lack their libraries.
 func FindPinentry() (Pinentry, error) {
-	if p := os.Getenv("SIGNET_PINENTRY"); p != "" {
+	if p := testPinentry(); p != "" {
 		return Pinentry{p}, nil
 	}
 	names := []string{"pinentry-gnome3", "pinentry-qt", "pinentry-gtk", "pinentry-gtk-2", "pinentry"}

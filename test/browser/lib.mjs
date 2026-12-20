@@ -170,7 +170,7 @@ export async function deploy(name, fn, tpm) {
   try {
     const bin = join(home, "bin");
     for (const [dir, pkg] of [["authenticator", "./cmd/..."], ["client", "./cmd/..."], ["test/browser", "./rp"]]) {
-      execFileSync("go", ["-C", dir, "build", "-o", bin + "/", pkg], { cwd: root });
+      execFileSync("go", ["-C", dir, "build", "-tags", "signettest", "-o", bin + "/", pkg], { cwd: root });
     }
     mkdirSync(join(home, "tpm"));
     const sock = join(home, "sock");
