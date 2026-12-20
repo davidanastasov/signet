@@ -49,7 +49,10 @@ export async function until(what, check) {
 export const inChooser = (action) => `(() => {
   const cards = [...document.querySelectorAll(".card")];
   if (!cards.length) return null;
-  const shown = { site: document.querySelector(".site").textContent, accounts: cards.map((c) => c.innerText.split("\\n")) };
+  const shown = {
+    site: document.querySelector(".site").textContent, accounts: cards.map((c) => c.innerText.split("\\n")),
+    button: document.getElementById("cancel").textContent,
+  };
   setTimeout(() => { ${action} }, 50);
   return JSON.stringify(shown);
 })()`;

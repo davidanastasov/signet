@@ -70,7 +70,10 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   const dialogsBefore = readFileSync(join(home, "log"), "utf8").length;
   const chosen = attempt("login()");
   const shown = await browser.chooser(pick("Alice"));
-  assert.deepEqual(shown, { site: "to sign in to Test (localhost)", accounts: [["A", "Alice", "alice"], ["BB", "Bob Builder", "bob"]] });
+  assert.deepEqual(shown, {
+    site: "to sign in to Test (localhost)", accounts: [["A", "Alice", "alice"], ["BB", "Bob Builder", "bob"]],
+    button: "Choose another method",
+  });
   assert.deepEqual(await chosen, { ok: true, uv: true, count: 5 });
   const dialogs = readFileSync(join(home, "log"), "utf8").slice(dialogsBefore);
   assert.match(dialogs, /SETDESC Sign in to localhost%0AAccount: alice\n/);

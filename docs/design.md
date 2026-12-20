@@ -309,8 +309,10 @@ page (`chooser.html`): the site can neither draw into it nor script it, and name
 goes straight to the PIN dialog. The names come from the site at registration (`FindCredentials` returns them), so the
 host cleans them as for the PIN dialog. The site is shown by its RP ID as well as its stored name, because the name
 is only what the site claimed. The chooser is not a trust boundary: it sees no secret, and a forged one could only pick
-an account, which the PIN dialog then names. Closing it is a cancel, which hands the request to the browser's own
-WebAuthn, as cancelling the PIN dialog does. The CLI still offers accounts one at a time in pinentry.
+an account, which the PIN dialog then names. Closing it, or its button "Choose another method", hands the request to
+the browser's own WebAuthn, as cancelling the PIN dialog does; a sign-in always falls back, so the button never says
+"Cancel". A first hint of `client-device` does not change that: hints are advice in WebAuthn, not requirements, and
+the user may still want a security key or a phone. The CLI still offers accounts one at a time in pinentry.
 
 ## The threats the attack tests cover
 
