@@ -40,7 +40,6 @@ port.onMessage.addListener(({ rpId, rpName, accounts }) => {
     item.append(card);
     list.append(item);
   });
-  list.querySelector("button")?.focus();
 });
 
 const cancel = () => window.close(); // the closed port is the answer
@@ -49,8 +48,10 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") cancel();
   if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
   const cards = [...document.querySelectorAll(".card")];
+  const step = event.key === "ArrowDown" ? 1 : -1;
   const at = cards.indexOf(document.activeElement);
-  const next = cards[(at + (event.key === "ArrowDown" ? 1 : -1) + cards.length) % cards.length];
+  // Nothing is focused at first: down starts at the first card, up at the last.
+  const next = at < 0 ? cards.at(step > 0 ? 0 : -1) : cards.at((at + step) % cards.length);
   next?.focus();
   event.preventDefault();
 });

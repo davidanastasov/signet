@@ -38,13 +38,14 @@ body {
   color: var(--text);
   font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Cantarell, "Noto Sans", sans-serif;
   display: grid;
-  place-items: center;
+  /* minmax(0, …): a long name must not widen the column past the window */
+  grid-template-columns: minmax(0, 400px);
+  place-content: center;
 }
 
 main {
-  width: min(100%, 360px);
   max-height: 100vh;
-  padding: 24px 16px;
+  padding: 20px 12px;
   display: flex;
   flex-direction: column;
   gap: 18px;
