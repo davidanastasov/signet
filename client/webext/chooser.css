@@ -17,7 +17,7 @@
   :root {
     --bg: #0c0909;
     --card: #181212;
-    --card-hover: #221616;
+    --card-hover: #2d1418;
     --border: #2e2222;
     --text: #f5eeee;
     --muted: #a99394;
@@ -25,7 +25,7 @@
     --avatar-from: #b8152c;
     --avatar-to: #4a0610;
     --shadow: 0 1px 2px rgb(0 0 0 / 0.4);
-    --shadow-hover: 0 4px 20px rgb(229 50 63 / 0.18);
+    --shadow-hover: 0 0 0 1px rgb(229 50 63 / 0.35), 0 6px 24px rgb(229 50 63 / 0.28);
   }
 }
 
