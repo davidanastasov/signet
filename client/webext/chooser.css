@@ -45,7 +45,7 @@ body {
 
 main {
   max-height: 100vh;
-  padding: 20px 12px;
+  padding: 20px 22px;
   display: flex;
   flex-direction: column;
   gap: 18px;
