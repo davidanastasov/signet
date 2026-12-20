@@ -42,7 +42,7 @@ func TestVerifyRetriesAndShowsSite(t *testing.T) {
 		t.Errorf("tried %q: an empty PIN must not be sent", tried)
 	}
 	got := log()
-	if !strings.Contains(got, "SETDESC Sign in to%0Ashop.example%0AAccount: eveSign in to bank.example\n") {
+	if !strings.Contains(got, "SETDESC Sign in to shop.example%0AAccount: eveSign in to bank.example\n") {
 		t.Errorf("dialog text is not as expected:\n%s", got)
 	}
 	if !strings.Contains(got, "7 attempts left") {

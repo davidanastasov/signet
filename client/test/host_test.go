@@ -115,7 +115,7 @@ func TestHostChoosesAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Account: alice (1 of 2)", "Account: bob (2 of 2)", "Sign in to%0Aexample.com%0AAccount: bob\n"} {
+	for _, want := range []string{"Account: alice (1 of 2)", "Account: bob (2 of 2)", "Sign in to example.com%0AAccount: bob\n"} {
 		if !bytes.Contains(dialogs, []byte(want)) {
 			t.Errorf("no dialog with %q:\n%s", want, dialogs)
 		}

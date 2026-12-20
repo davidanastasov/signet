@@ -18,7 +18,7 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   answers(pin);
   await check("register, UV and discoverable required", "register()",
     { ok: true, instance: true, attachment: "platform", transports: ["internal"] });
-  assert.match(readFileSync(join(home, "log"), "utf8"), /SETDESC Create a passkey for%0Alocalhost%0AAccount: alice/);
+  assert.match(readFileSync(join(home, "log"), "utf8"), /SETDESC Create a passkey for localhost%0AAccount: alice/);
   answers(pin);
   await check("passwordless login", "login()", { ok: true, uv: true, count: 1 });
   answers("wrong-pin", pin);

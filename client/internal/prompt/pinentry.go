@@ -145,7 +145,7 @@ func (p Pinentry) run(ctx context.Context, d Dialog, command string, data func(s
 		return err
 	}
 	setup := []struct{ name, value string }{
-		{"SETTITLE", "Passkey"},
+		{"SETTITLE", "Signet"},
 		{"SETDESC", d.Description},
 		{"SETPROMPT", "PIN:"},
 		{"SETERROR", d.Error},
