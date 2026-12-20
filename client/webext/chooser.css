@@ -91,17 +91,14 @@ h1 { margin: 0; font-size: 20px; font-weight: 650; }
   border-radius: 14px;
   box-shadow: var(--shadow);
   cursor: pointer;
-  transition: background 120ms, border-color 120ms, box-shadow 120ms, transform 120ms;
+  transition: background 120ms, border-color 120ms, box-shadow 120ms;
 }
 
 .card:hover {
   background: var(--card-hover);
   border-color: var(--accent);
   box-shadow: var(--shadow-hover);
-  transform: translateY(-1px);
 }
-
-.card:active { transform: translateY(0); }
 
 .card:focus-visible {
   outline: 2px solid var(--accent);
@@ -147,5 +144,4 @@ h1 { margin: 0; font-size: 20px; font-weight: 650; }
 
 @media (prefers-reduced-motion: reduce) {
   .card { transition: none; }
-  .card:hover { transform: none; }
 }
