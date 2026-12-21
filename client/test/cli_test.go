@@ -126,6 +126,31 @@ func TestCLI(t *testing.T) {
 	}
 }
 
+// With a lock that can never be used again, the CLI says what happened and who
+// can fix it, in status and in any command that fails on it.
+func TestCLIInvalidLock(t *testing.T) {
+	d := deploy(t)
+	d.auth.BreakLock()
+	program, _ := fakes.Pinentry(t, t.TempDir(), pin)
+	bin := build(t, "../cmd/signet")
+	cli := func(args ...string) (string, error) {
+		cmd := exec.Command(bin, args...)
+		cmd.Env = d.env("SIGNET_PINENTRY=" + program)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	const hint = "an administrator must run: sudo signet reset "
+	if out, err := cli("status"); err != nil || !strings.Contains(out, "PIN lock:           invalid") || !strings.Contains(out, hint) {
+		t.Fatalf("status: %v\n%s", err, out)
+	}
+	if out, err := cli("sign", rpID); err == nil || !strings.Contains(out, hint) {
+		t.Fatalf("sign: %v\n%s", err, out)
+	}
+	if out, err := cli("list"); err != nil {
+		t.Fatalf("list: %v\n%s", err, out)
+	}
+}
+
 // Any process can start the native host and claim to be the extension, with any
 // origin. The user then sees a PIN dialog naming the site the attacker chose.
 func TestAttackRunsNativeHost(t *testing.T) {

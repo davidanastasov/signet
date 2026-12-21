@@ -34,6 +34,7 @@ var (
 type Keys interface {
 	NewKey(rpIDHash [32]byte) (*tpm.Wrapped, *ecdsa.PublicKey, error)
 	Owns(key tpm.Wrapped, rpIDHash [32]byte) bool
+	CheckLock() error
 	CheckPIN(pin string) error
 	Sign(pin string, key tpm.Wrapped, rpIDHash, digest [32]byte) ([]byte, error)
 }
@@ -220,6 +221,10 @@ type candidate struct {
 
 // find returns the credentials for a site, limited to a list of IDs if given.
 func (a *Authenticator) find(rpID string, rpIDHash [32]byte, ids [][]byte) ([]candidate, error) {
+	// A broken lock is reported here, before any account is offered or PIN asked for.
+	if err := a.keys.CheckLock(); err != nil {
+		return nil, err
+	}
 	stored, err := a.store.List(rpID)
 	if err != nil {
 		return nil, err

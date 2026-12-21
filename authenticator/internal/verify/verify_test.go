@@ -204,3 +204,64 @@ func TestUsersAreSeparate(t *testing.T) {
 		t.Error("Bob's vault claims Alice's key")
 	}
 }
+
+// breakLock leaves f in the state of a lock.json older than E, as after a
+// rollback or an outside increment. With stale, a PIN change to an epoch E has
+// also passed is left on disk, as after a lost lock.next.json put back.
+func (f *fixture) breakLock(t *testing.T, stale bool) {
+	t.Helper()
+	old, _, err := f.store.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := f.vault.ChangePIN(pin, pin); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.store.SaveLock(*old); err != nil {
+		t.Fatal(err)
+	}
+	if stale {
+		p := store.Pending{Pending: tpm.Pending{Epoch: old.Lock.Epoch + 1}, Salt: old.Salt, Iterations: old.Iterations}
+		if err := f.store.SavePending(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A lock that can never be used again is reported as such by every call that
+// needs it, the right and a wrong PIN alike, and costs no attempt.
+func TestInvalidLock(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		f := newFixture(t)
+		f.breakLock(t, stale)
+		before, err := f.vault.TriesLeft()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if has, err := f.vault.HasPIN(); err != nil || !has {
+			t.Fatalf("stale %v: HasPIN %v, %v", stale, has, err)
+		}
+		var key tpm.Wrapped
+		var rp [32]byte
+		for name, err := range map[string]error{
+			"CheckLock":       f.vault.CheckLock(),
+			"CheckPIN":        f.vault.CheckPIN(pin),
+			"CheckPIN wrong":  f.vault.CheckPIN("wrong-pin-1"),
+			"ChangePIN":       f.vault.ChangePIN(pin, "new-pin-123"),
+			"ChangePIN wrong": f.vault.ChangePIN("wrong-pin-1", "new-pin-123"),
+			"Sign":            func() error { _, err := f.vault.Sign(pin, key, rp, rp); return err }(),
+		} {
+			if !errors.Is(err, tpm.ErrLockInvalid) {
+				t.Errorf("stale %v, %s: want ErrLockInvalid, got %v", stale, name, err)
+			}
+		}
+		if n, err := f.store.Failures(); err != nil || n != 0 {
+			t.Errorf("stale %v: %d failures counted, %v", stale, n, err)
+		}
+		if after, err := f.vault.TriesLeft(); err != nil || after != before {
+			t.Errorf("stale %v: tries left %d -> %d, %v", stale, before, after, err)
+		}
+	}
+}

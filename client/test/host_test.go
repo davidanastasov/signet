@@ -194,3 +194,27 @@ func TestHostSkipsUnsupportedAlgorithm(t *testing.T) {
 		t.Errorf("a dialog was shown:\n%s", dialogs)
 	}
 }
+
+// A lock that can never be used again goes back to the browser before any
+// dialog: no account chooser, no PIN typed for nothing, and the page learns
+// nothing more than for any other refusal.
+func TestHostInvalidLock(t *testing.T) {
+	d := deploy(t)
+	registerAccounts(t, d)
+	d.auth.BreakLock()
+	program, log := fakes.Pinentry(t, t.TempDir(), pin)
+	answer := runHost(t, d, program, getRequest) // a chooser question fails the test
+	var rsp struct {
+		Error *struct {
+			Name     string `json:"name"`
+			Fallback bool   `json:"fallback"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(answer, &rsp); err != nil || rsp.Error == nil ||
+		rsp.Error.Name != "NotAllowedError" || !rsp.Error.Fallback {
+		t.Fatalf("host answered %s (%v), want a plain fallback", answer, err)
+	}
+	if dialogs, _ := os.ReadFile(log); bytes.Contains(dialogs, []byte("GETPIN")) {
+		t.Errorf("a PIN dialog was shown:\n%s", dialogs)
+	}
+}

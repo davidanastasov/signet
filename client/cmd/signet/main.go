@@ -44,6 +44,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil {
+		if dbusapi.ErrorName(err) == "LockInvalid" {
+			err = errors.New(lockHint())
+		}
 		fmt.Fprintln(os.Stderr, "signet:", err)
 		os.Exit(1)
 	}
@@ -111,7 +114,19 @@ func (a *app) status(ctx context.Context) error {
 	fmt.Printf("PIN set:            %v\n", info.PINSet)
 	fmt.Printf("blocked:            %v\n", info.Blocked)
 	fmt.Printf("wrong PINs allowed: %v\n", info.TriesLeft)
+	if !info.LockValid {
+		fmt.Printf("PIN lock:           invalid: %s\n", lockHint())
+	}
 	return nil
+}
+
+// lockHint tells a user whose PIN lock can never be used again how to start over.
+func lockHint() string {
+	name := "USER"
+	if u, err := user.Current(); err == nil {
+		name = u.Username
+	}
+	return "the PIN lock is no longer valid and your passkeys cannot be used; an administrator must run: sudo signet reset " + name
 }
 
 func (a *app) pin(ctx context.Context, what string) error {

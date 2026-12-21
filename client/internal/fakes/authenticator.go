@@ -31,6 +31,15 @@ type Authenticator struct {
 	mu       sync.Mutex
 	creds    []credential
 	failures int
+	broken   bool // the lock can never be used again, as after a rollback
+}
+
+// BreakLock puts the fake in the state of a lock that can never be used again:
+// every call that needs it fails with LockInvalid until a reset.
+func (a *Authenticator) BreakLock() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.broken = true
 }
 
 type credential struct {
@@ -87,6 +96,9 @@ func readPIN(fd dbus.UnixFD) string {
 
 // check counts a wrong PIN like the real service; the caller holds the lock.
 func (a *Authenticator) check(pin string) *dbus.Error {
+	if a.broken {
+		return fail("LockInvalid")
+	}
 	if a.failures >= maxFailures {
 		return fail("Blocked")
 	}
@@ -116,12 +128,16 @@ func (a *Authenticator) getInfo() (map[string]dbus.Variant, *dbus.Error) {
 		"blocked":    dbus.MakeVariant(a.failures >= maxFailures),
 		"triesLeft":  dbus.MakeVariant(uint32(max(maxFailures-a.failures, 0))), //nolint:gosec // 0 to 8
 		"algorithms": dbus.MakeVariant([]int64{-7}),
+		"lockValid":  dbus.MakeVariant(!a.broken),
 	}, nil
 }
 
 func (a *Authenticator) find(rpID string, allow [][]byte) ([]map[string]dbus.Variant, *dbus.Error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.broken {
+		return nil, fail("LockInvalid")
+	}
 	out := []map[string]dbus.Variant{}
 	for _, c := range a.creds {
 		listed := len(allow) == 0
@@ -259,7 +275,7 @@ func (a *Authenticator) unblock(uint32) *dbus.Error {
 func (a *Authenticator) reset(uint32) *dbus.Error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.pin, a.creds, a.failures = "", nil, 0
+	a.pin, a.creds, a.failures, a.broken = "", nil, 0, false
 	return nil
 }
 

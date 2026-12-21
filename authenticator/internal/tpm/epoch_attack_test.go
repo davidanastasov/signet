@@ -94,6 +94,9 @@ func TestAttackRecreateEpoch(t *testing.T) {
 	if _, err := dev.Sign(l, auth, *key, rp, rp); !errors.Is(err, ErrLockInvalid) {
 		t.Fatalf("E defined again, not incremented: want ErrLockInvalid, got %v", err)
 	}
+	if err := dev.CheckLock(l); !errors.Is(err, ErrLockInvalid) {
+		t.Fatalf("E defined again, not incremented, CheckLock: want ErrLockInvalid, got %v", err)
+	}
 	asWas := increment(func(conn transport.TPM) (tpm2.Session, func(), error) {
 		return policy(conn, nil, commandCode(conn, tpm2.TPMCCNVIncrement))
 	})
@@ -102,6 +105,9 @@ func TestAttackRecreateEpoch(t *testing.T) {
 	}
 	if _, err := dev.Sign(l, auth, *key, rp, rp); !errors.Is(err, ErrLockInvalid) {
 		t.Fatalf("E defined again and incremented: want ErrLockInvalid, got %v", err)
+	}
+	if err := dev.CheckLock(l); !errors.Is(err, ErrLockInvalid) {
+		t.Fatalf("E defined again and incremented, CheckLock: want ErrLockInvalid, got %v", err)
 	}
 
 	// Defined again with root's own rules: its name differs, and its value
@@ -115,6 +121,9 @@ func TestAttackRecreateEpoch(t *testing.T) {
 	}
 	if _, err := dev.Sign(l, auth, *key, rp, rp); !errors.Is(err, ErrLockInvalid) {
 		t.Fatalf("root's own counter: want ErrLockInvalid, got %v", err)
+	}
+	if err := dev.CheckLock(l); !errors.Is(err, ErrLockInvalid) {
+		t.Fatalf("root's own counter, CheckLock: want ErrLockInvalid, got %v", err)
 	}
 
 	// Replaced by an ordinary index holding exactly k: the value matches, but
@@ -143,6 +152,9 @@ func TestAttackRecreateEpoch(t *testing.T) {
 	if _, err := dev.Sign(l, auth, *key, rp, rp); !errors.Is(err, ErrLockInvalid) {
 		t.Fatalf("ordinary index holding k: want ErrLockInvalid, got %v", err)
 	}
+	if err := dev.CheckLock(l); !errors.Is(err, ErrLockInvalid) {
+		t.Fatalf("ordinary index holding k, CheckLock: want ErrLockInvalid, got %v", err)
+	}
 	fmt.Printf("EVAL\t6b-recreate-epoch\tdestroys only\tE deleted and defined again (as it was, value %d; with root's rules, value %d; both > epoch %d; as an ordinary index holding %d): the passkeys are lost, never opened\n", asWas, v, l.Epoch, l.Epoch)
 }
 
@@ -156,6 +168,9 @@ func TestAttackIncrementOnlyDestroys(t *testing.T) {
 	}
 	if _, err := dev.Sign(l, auth, *key, rp, rp); !errors.Is(err, ErrLockInvalid) {
 		t.Fatalf("after an outside increment: want ErrLockInvalid, got %v", err)
+	}
+	if err := dev.CheckLock(l); !errors.Is(err, ErrLockInvalid) {
+		t.Fatalf("after an outside increment, CheckLock: want ErrLockInvalid, got %v", err)
 	}
 	fmt.Printf("EVAL\t6e-increment\tdestroys only\tE incremented by someone else, without the PIN: the lock dies, the passkeys are lost, never opened\n")
 }

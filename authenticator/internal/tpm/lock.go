@@ -602,17 +602,39 @@ func (s srk) changePIN(l *Lock, p loaded, oldAuth, newAuth []byte) ([]byte, erro
 	return rsp.OutPrivate.Buffer, nil
 }
 
+// epochOf reads E's value, after checking that E is still the counter l was made with.
+func epochOf(conn transport.TPM, l *Lock) (uint64, error) {
+	name, k, err := readEpoch(conn, tpm2.TPMHandle(l.Handle))
+	switch {
+	case err != nil:
+		return 0, err
+	case !bytes.Equal(name.Buffer, l.EpochName):
+		return 0, fmt.Errorf("%w: epoch counter defined again", ErrLockInvalid)
+	}
+	return k, nil
+}
+
+// CheckLock reports ErrLockInvalid if l can never be used again, without the
+// PIN: E was deleted, defined again, or moved past l's epoch. It changes nothing.
+func (t *TPM) CheckLock(l *Lock) error {
+	return t.withSRK(l.SRKName, func(s srk) error {
+		k, err := epochOf(s.conn, l)
+		if err == nil && k != l.Epoch {
+			err = fmt.Errorf("%w: epoch %d, lock %d", ErrLockInvalid, k, l.Epoch)
+		}
+		return err
+	})
+}
+
 // Complete finishes a pending rotation of l. It returns nil if the rotation
 // never reached the TPM, so l is still the lock.
 func (t *TPM) Complete(l *Lock, p *Pending) (*Lock, error) {
 	var out *Lock
 	err := t.withSRK(l.SRKName, func(s srk) error {
-		name, k, err := readEpoch(s.conn, tpm2.TPMHandle(l.Handle))
+		k, err := epochOf(s.conn, l)
 		switch {
 		case err != nil:
 			return err
-		case !bytes.Equal(name.Buffer, l.EpochName):
-			return fmt.Errorf("%w: epoch counter defined again", ErrLockInvalid)
 		case k == l.Epoch:
 			return nil
 		case k != p.Epoch:

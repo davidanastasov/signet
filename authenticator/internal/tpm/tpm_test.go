@@ -257,6 +257,37 @@ func TestCompleteBeforeIncrement(t *testing.T) {
 	mustSign(t, dev, old, rightPIN, key, pub)
 }
 
+// CheckLock tells a dead lock from a live one without the PIN, and counts nothing.
+func TestCheckLock(t *testing.T) {
+	_, dev, old, _, _ := setup(t)
+	if err := dev.CheckLock(old); err != nil {
+		t.Fatalf("live lock: %v", err)
+	}
+	before, err := dev.Lockout()
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, err := dev.Rotate(old, rightPIN, newPIN, keep(new(*tpm.Pending)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dev.CheckLock(changed); err != nil {
+		t.Fatalf("rotated lock: %v", err)
+	}
+	if err := dev.CheckLock(old); !errors.Is(err, tpm.ErrLockInvalid) {
+		t.Fatalf("lock of the last epoch: want ErrLockInvalid, got %v", err)
+	}
+	if err := dev.DeleteLock(changed); err != nil {
+		t.Fatal(err)
+	}
+	if err := dev.CheckLock(changed); !errors.Is(err, tpm.ErrLockInvalid) {
+		t.Fatalf("counter deleted: want ErrLockInvalid, got %v", err)
+	}
+	if after, err := dev.Lockout(); err != nil || after.Failed != before.Failed {
+		t.Fatalf("lockout counter moved: %+v -> %+v, %v", before, after, err)
+	}
+}
+
 func TestLocksGetTheirOwnCounters(t *testing.T) {
 	_, dev, first, _, _ := setup(t)
 	second, err := dev.NewLock(wrongPIN)
