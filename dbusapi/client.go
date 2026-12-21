@@ -66,6 +66,21 @@ type Info struct {
 	LockValid bool
 }
 
+// TPMConfig is how the TPM is set up, as GetTPMConfig reports it.
+type TPMConfig struct {
+	Manufacturer    string
+	FirmwareVersion uint64
+	SpecRevision    uint32 // the spec version times 100
+	OwnerAuthSet    bool
+	LockoutAuthSet  bool
+	InLockout       bool
+	LockoutCounter  uint32
+	MaxAuthFail     uint32
+	LockoutInterval uint32 // seconds until the TPM forgives one wrong PIN
+	LockoutRecovery uint32 // seconds the lockout password is barred after a wrong try
+	MissingCommands []string
+}
+
 // Account is a passkey offered for a site.
 type Account struct {
 	CredentialID []byte
@@ -146,6 +161,28 @@ func (c *Client) Info(ctx context.Context) (Info, error) {
 	return Info{
 		get[bool](a, "pinSet", true), get[bool](a, "blocked", true), get[uint32](a, "triesLeft", true),
 		get[[]int64](a, "algorithms", true), lockValid,
+	}, a.err
+}
+
+// TPMConfig returns how the TPM is set up.
+func (c *Client) TPMConfig(ctx context.Context) (TPMConfig, error) {
+	var m map[string]dbus.Variant
+	if err := c.Call(ctx, "GetTPMConfig", &m); err != nil {
+		return TPMConfig{}, err
+	}
+	a := &answer{in: m}
+	return TPMConfig{
+		Manufacturer:    get[string](a, "manufacturer", true),
+		FirmwareVersion: get[uint64](a, "firmwareVersion", true),
+		SpecRevision:    get[uint32](a, "specRevision", true),
+		OwnerAuthSet:    get[bool](a, "ownerAuthSet", true),
+		LockoutAuthSet:  get[bool](a, "lockoutAuthSet", true),
+		InLockout:       get[bool](a, "inLockout", true),
+		LockoutCounter:  get[uint32](a, "lockoutCounter", true),
+		MaxAuthFail:     get[uint32](a, "maxAuthFail", true),
+		LockoutInterval: get[uint32](a, "lockoutInterval", true),
+		LockoutRecovery: get[uint32](a, "lockoutRecovery", true),
+		MissingCommands: get[[]string](a, "missingCommands", true),
 	}, a.err
 }
 

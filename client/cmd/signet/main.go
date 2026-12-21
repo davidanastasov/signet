@@ -27,10 +27,12 @@ import (
 	"golang.org/x/sys/unix"
 
 	"davidanastasov.com/signet/client/internal/prompt"
+	"davidanastasov.com/signet/client/internal/tpmcheck"
 )
 
 const usage = `usage:
   signet status                      PIN state
+  signet tpm                         check how the TPM is set up; exits 1 if a check fails
   signet pin set|change              set or change the PIN
   signet list                        your passkeys
   signet create [-rk] RPID USER      create a credential
@@ -77,6 +79,10 @@ func run(ctx context.Context, args []string) error {
 	switch args[0] {
 	case "status":
 		return a.status(ctx)
+	case "tpm":
+		if len(args) == 1 {
+			return a.tpm(ctx)
+		}
 	case "pin":
 		if len(args) == 2 {
 			return a.pin(ctx, args[1])
@@ -127,6 +133,19 @@ func lockHint() string {
 		name = u.Username
 	}
 	return "the PIN lock is no longer valid and your passkeys cannot be used; an administrator must run: sudo signet reset " + name
+}
+
+func (a *app) tpm(ctx context.Context) error {
+	f, err := a.c.TPMConfig(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = unix.IoctlGetTermios(int(os.Stdout.Fd()), unix.TCGETS) //nolint:gosec // descriptors fit
+	color := err == nil && os.Getenv("NO_COLOR") == ""
+	if tpmcheck.Print(os.Stdout, tpmcheck.Check(f), color) {
+		return errors.New("a TPM check failed")
+	}
+	return nil
 }
 
 func (a *app) pin(ctx context.Context, what string) error {

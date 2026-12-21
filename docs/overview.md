@@ -38,6 +38,7 @@ and interface: `com.davidanastasov.Signet1`. Object path: `/com/davidanastasov/S
 | Method | PIN pipes | Purpose |
 | --- | --- | --- |
 | `GetInfo` | | AAGUID, algorithms, `pinSet`, `blocked`, `triesLeft`, `residentKey`, `userVerification`, `lockValid` |
+| `GetTPMConfig` | | How the TPM is set up (lockout and owner passwords, lockout settings and state, missing commands), for `signet tpm`. Any caller; no user data |
 | `FindCredentials(rpId, allowList)` | | Accounts that can sign in to a site. No PIN. |
 | `MakeCredential(request)` | 1 | Create a passkey |
 | `GetAssertion(request)` | 1 | Sign a login with one passkey |
@@ -141,6 +142,8 @@ and run `signet pin set`.
   rule that tags `tpmrm0` with `uaccess`, can open it directly; remove that access so only `signetd` can. Tools such as
   `tpm2-tools` then need `sudo`.
 - With several TPMs, set `Environment=TPM_PATH=/dev/tpmrmN` in the unit.
+- `signet tpm` checks the TPM's setup and prints a fix for each problem: see
+  [Hardening the TPM](design.md#hardening-the-tpm).
 - A graphical pinentry (`pinentry-gnome3`, `pinentry-qt` or `pinentry-gtk`) in the user's session.
 - Never run `tpm2_clear` on a machine with Signet passkeys: every key is lost. Signet writes no persistent handles; it
   defines one NV counter per user (the epoch counter, in 0x01A00000–0x01A0FFFF) and deletes it on `signet reset`.

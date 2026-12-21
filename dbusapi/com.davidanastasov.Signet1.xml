@@ -11,6 +11,9 @@
     <method name="GetInfo">
       <arg name="info" type="a{sv}" direction="out"></arg>
     </method>
+    <method name="GetTPMConfig">
+      <arg name="facts" type="a{sv}" direction="out"></arg>
+    </method>
     <method name="FindCredentials">
       <arg name="rpId" type="s" direction="in"></arg>
       <arg name="allowList" type="aay" direction="in"></arg>
