@@ -5,8 +5,16 @@ linters:
     - errorlint
     - gosec
     - misspell
+    - nlreturn
+    - nolintlint
     - unconvert
+    - wsl_v5
   settings:
+    nlreturn:
+      block-size: 2
+    wsl_v5:
+      default: none
+      enable: [after-block]
     gosec:
       excludes:
         - G204 # we start swtpm and pinentry with paths from our own configuration
@@ -16,4 +24,4 @@ linters:
       - path: _test\.go
         linters: [gosec, errcheck]
 formatters:
-  enable: [gofmt, goimports]
+  enable: [gofumpt, goimports]
