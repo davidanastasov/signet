@@ -3,6 +3,7 @@ package tpm
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"testing"
@@ -102,7 +103,44 @@ func TestAttackRecreateEpoch(t *testing.T) {
 	if _, err := dev.Sign(l, auth, *key, rp, rp); !errors.Is(err, ErrLockInvalid) {
 		t.Fatalf("root's own counter: want ErrLockInvalid, got %v", err)
 	}
-	fmt.Printf("EVAL\t6b-recreate-epoch\tdestroys only\tE deleted and defined again (as it was, then with root's rules, value %d > epoch %d): the passkeys are lost, never opened\n", v, l.Epoch)
+
+	// Replaced by an ordinary index holding exactly k: the value matches, but
+	// PolicyNV puts the index's real name in the session, and P_k fixes E's.
+	plain := mine
+	plain.Attributes.NT = tpm2.TPMNTOrdinary
+	redefine(plain)
+	err = dev.withConn(func(conn transport.TPM) error {
+		_, err := tpm2.NVWrite{
+			AuthHandle: tpm2.AuthHandle{Handle: h, Name: nvName(t, plain), Auth: tpm2.PasswordAuth(nil)},
+			NVIndex:    tpm2.NamedHandle{Handle: h, Name: nvName(t, plain)},
+			Data:       tpm2.TPM2BMaxNVBuffer{Buffer: binary.BigEndian.AppendUint64(nil, l.Epoch)},
+		}.Execute(conn)
+		if err != nil {
+			return err
+		}
+		_, v, err := readEpoch(conn, h)
+		if err == nil && v != l.Epoch {
+			err = fmt.Errorf("wrote %d, read %d", l.Epoch, v)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dev.Sign(l, auth, *key, rp, rp); !errors.Is(err, ErrLockInvalid) {
+		t.Fatalf("ordinary index holding k: want ErrLockInvalid, got %v", err)
+	}
+	fmt.Printf("EVAL\t6b-recreate-epoch\tdestroys only\tE deleted and defined again (as it was; with root's rules, value %d > epoch %d; as an ordinary index holding %d): the passkeys are lost, never opened\n", v, l.Epoch, l.Epoch)
+}
+
+// nvName is the name an NV index with this public area has.
+func nvName(t *testing.T, pub tpm2.TPMSNVPublic) tpm2.TPM2BName {
+	t.Helper()
+	name, err := tpm2.NVName(&pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return *name
 }
 
 // Root wipes the lock and sets up one with a PIN of its own at the same
@@ -147,10 +185,16 @@ func TestAttackKeptLoaded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := dev.Rotate(l, oldPIN, newPIN, func(*Pending) error { return nil }); err != nil {
+	rotated, err := dev.Rotate(l, oldPIN, newPIN, func(*Pending) error { return nil })
+	if err != nil {
 		t.Fatal(err)
 	}
-	signWithKept := func() error {
+	// Made after the change, so it names the same A.
+	later, _, err := dev.NewKey(rotated, rp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signWithKept := func(pin []byte, key *Wrapped) error {
 		return dev.withSRK(l.SRKName, func(s srk) error {
 			rsp, err := tpm2.ContextLoad{Context: saved}.Execute(s.conn)
 			if err != nil {
@@ -164,7 +208,7 @@ func TestAttackKeptLoaded(t *testing.T) {
 					return err
 				}
 				defer done()
-				if err := s.proveSecret(sess, a, oldPIN, rp[:]); err != nil {
+				if err := s.proveSecret(sess, a, pin, rp[:]); err != nil {
 					return err
 				}
 				_, err = tpm2.Sign{
@@ -176,11 +220,20 @@ func TestAttackKeptLoaded(t *testing.T) {
 			})
 		})
 	}
-	if err := signWithKept(); err != nil {
-		t.Fatalf("the documented limit no longer holds: %v", err)
+	// The kept copy holds the PIN it had when saved: the new PIN and a wrong one fail.
+	for _, pin := range [][]byte{newPIN, bytes.Repeat([]byte("x"), AuthSize)} {
+		if err := signWithKept(pin, key); !errors.Is(err, ErrWrongPIN) {
+			t.Fatalf("kept copy with PIN %q: want ErrWrongPIN, got %v", pin[:1], err)
+		}
+	}
+	// With the old PIN it opens every key naming A, also one made after the change.
+	for _, k := range []*Wrapped{key, later} {
+		if err := signWithKept(oldPIN, k); err != nil {
+			t.Fatalf("the documented limit no longer holds: %v", err)
+		}
 	}
 	sw.Reboot(t)
-	if err := signWithKept(); err == nil {
+	if err := signWithKept(oldPIN, key); err == nil {
 		t.Fatal("the kept PIN object still signs after a reboot")
 	}
 	fmt.Printf("EVAL\t6d-kept-loaded\tworks until reboot (limit)\tA kept loaded (ContextSave) across a PIN change signs with the old PIN until the next reboot\n")

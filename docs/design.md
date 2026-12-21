@@ -82,7 +82,7 @@ Code: `authenticator/internal/tpm/lock.go`; plan 1 in the thesis repo.
 The TPM keeps no record of replaced blobs. Re-wrapping alone would leave every old copy of the PIN object working
 with the old PIN, for anyone who kept a copy of the state (root). The epoch lock rests on two TPM properties instead:
 an object's name cannot be made again (it includes a seed the TPM picks), and an NV counter never goes back (deleted and
-defined again, it starts above the highest value any counter on the TPM has held: `TestEpochCounterNeverGoesBack`).
+defined again, its first increment starts above every counter the TPM has deleted: `TestEpochCounterNeverGoesBack`).
 
 | Object | What it is |
 | --- | --- |
@@ -309,9 +309,9 @@ No result tables; each test states what it shows. `authenticator/test`, `authent
 | `TestKeyIsBoundToRelyingParty` | Right PIN, wrong site: the TPM refuses (`ErrPolicy`) |
 | `TestKeyNeedsItsOwnPINObject` | Creates their own lock on the same TPM. It does not open existing keys |
 | `TestAttackRollback` | Root keeps a copy of the lock, the user changes the PIN, root puts the copy back: refused with the old and the new PIN (`ErrLockInvalid`) |
-| `TestAttackRecreateEpoch` (`internal/tpm`) | Root, empty owner password, no PIN: deletes E and defines it again, as it was and with its own rules. The passkeys are lost, never opened |
+| `TestAttackRecreateEpoch` (`internal/tpm`) | Root, empty owner password, no PIN: deletes E and defines it again, as it was and with its own rules, or as an ordinary index holding k (another name). The passkeys are lost, never opened |
 | `TestAttackNewLockOldPasskeys` (`internal/tpm`) | Root deletes the lock and makes one with its own PIN at the same handle: old passkeys refuse it (`ErrPolicy`) |
-| `TestAttackKeptLoaded` (`internal/tpm`) | The limit below: a PIN object kept loaded across a PIN change signs with the old PIN until the next reboot |
+| `TestAttackKeptLoaded` (`internal/tpm`) | The limit below: a PIN object kept loaded across a PIN change signs with the old PIN, and only that one, until the next reboot, also with passkeys made after the change |
 | `TestBlobFailsOnOtherTPM`, `TestTamperedBlobFails` | A blob on another TPM, or a changed one, is rejected |
 | `TestAttackStolenFiles` | Has the files and the PIN, but another TPM: `ErrDifferentTPM` |
 | `TestAttackPINGuessing` | Guesses through the vault: the TPM locks out at its limit (3 on the software TPM) |
@@ -335,10 +335,13 @@ No result tables; each test states what it shows. `authenticator/test`, `authent
 
 Each was checked against the code and tests.
 
-- **A PIN object kept loaded survives a PIN change until the next reboot.** The epoch is checked when the PIN object is
-  loaded, not when it is used. Root that loads it before the change and keeps it in the TPM (`ContextSave`) signs with
-  the old PIN until the TPM restarts (`TestAttackKeptLoaded`). Root present at the change could capture the new PIN
-  anyway; copies taken from disk are refused. Old copies of the state are revoked by the epoch lock (above).
+- **A PIN change cannot cut off an attacker who still has TPM access.** It cuts off anyone holding old files and the
+  old PIN: old copies of the state are refused (above). But the epoch is checked when the PIN object is loaded, not when
+  it is used, and the TPM keeps a saved context (`ContextSave`) loadable until it restarts. So root or a `tss` member
+  who loaded the PIN object before the change, and still reaches the TPM after it, signs with the old PIN until the
+  next reboot (`TestAttackKeptLoaded`). The temporary copy made at setup, under the null hierarchy, is the same case.
+  Such an attacker could capture the new PIN anyway, and a reboot does not remove it either: only cleaning the machine
+  does. Membership of `tss` counts as root for the TPM.
 - **Root can delete a user's epoch counter** while the owner password is empty, as on most Linux machines. That loses
   the user's passkeys (a denial of service), never opens them. An owner password stops it, but a machine whose owner
   password is set is not supported yet: Signet recreates the SRK and defines E with the empty owner authorization.
