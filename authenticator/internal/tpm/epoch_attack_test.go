@@ -40,14 +40,6 @@ func TestAttackRecreateEpoch(t *testing.T) {
 	auth := bytes.Repeat([]byte("a"), AuthSize)
 	_, dev, l, key, rp := lockWithKey(t, auth)
 	h := tpm2.TPMHandle(l.Handle)
-	pub, err := tpm2.Unmarshal[tpm2.TPMTPublic](l.PIN.Public)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pinName, err := tpm2.ObjectName(pub)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	redefine := func(pub tpm2.TPMSNVPublic) {
 		t.Helper()
@@ -70,33 +62,54 @@ func TestAttackRecreateEpoch(t *testing.T) {
 		}
 	}
 
-	// Defined again exactly as it was: nobody can write it, since incrementing
-	// needs A, and A needs E == k to load.
-	same, err := epochNVPublic(h, *pinName)
+	// increment runs the first increment and returns the new value.
+	increment := func(sess func(transport.TPM) (tpm2.Session, func(), error)) uint64 {
+		t.Helper()
+		var v uint64
+		err := dev.withConn(func(conn transport.TPM) error {
+			auth, done, err := sess(conn)
+			if err != nil {
+				return err
+			}
+			defer done()
+			if err := incrementWith(conn, h, auth); err != nil {
+				return err
+			}
+			_, v, err = readEpoch(conn, h)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+
+	// Defined again exactly as it was: anyone may increment it, and then its
+	// name is E's again, but its value starts above k.
+	same, err := epochNVPublic(h)
 	if err != nil {
 		t.Fatal(err)
 	}
 	redefine(same)
 	if _, err := dev.Sign(l, auth, *key, rp, rp); !errors.Is(err, ErrLockInvalid) {
-		t.Fatalf("E defined again as it was: want ErrLockInvalid, got %v", err)
+		t.Fatalf("E defined again, not incremented: want ErrLockInvalid, got %v", err)
+	}
+	asWas := increment(func(conn transport.TPM) (tpm2.Session, func(), error) {
+		return policy(conn, nil, commandCode(conn, tpm2.TPMCCNVIncrement))
+	})
+	if asWas <= l.Epoch {
+		t.Fatalf("E defined again reached the old epoch: %d <= %d", asWas, l.Epoch)
+	}
+	if _, err := dev.Sign(l, auth, *key, rp, rp); !errors.Is(err, ErrLockInvalid) {
+		t.Fatalf("E defined again and incremented: want ErrLockInvalid, got %v", err)
 	}
 
-	// Defined again with root's own rules: root can increment it, but its
-	// name differs and its value starts above k.
+	// Defined again with root's own rules: its name differs, and its value
+	// starts above k too.
 	mine := same
 	mine.Attributes.PolicyWrite, mine.Attributes.AuthWrite = false, true
 	redefine(mine)
-	var v uint64
-	err = dev.withConn(func(conn transport.TPM) error {
-		if err := incrementEpoch(conn, h, tpm2.PasswordAuth(nil)); err != nil {
-			return err
-		}
-		_, v, err = readEpoch(conn, h)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	v := increment(func(transport.TPM) (tpm2.Session, func(), error) { return tpm2.PasswordAuth(nil), func() {}, nil })
 	if v <= l.Epoch {
 		t.Fatalf("root's counter reached the old epoch: %d <= %d", v, l.Epoch)
 	}
@@ -130,7 +143,21 @@ func TestAttackRecreateEpoch(t *testing.T) {
 	if _, err := dev.Sign(l, auth, *key, rp, rp); !errors.Is(err, ErrLockInvalid) {
 		t.Fatalf("ordinary index holding k: want ErrLockInvalid, got %v", err)
 	}
-	fmt.Printf("EVAL\t6b-recreate-epoch\tdestroys only\tE deleted and defined again (as it was; with root's rules, value %d > epoch %d; as an ordinary index holding %d): the passkeys are lost, never opened\n", v, l.Epoch, l.Epoch)
+	fmt.Printf("EVAL\t6b-recreate-epoch\tdestroys only\tE deleted and defined again (as it was, value %d; with root's rules, value %d; both > epoch %d; as an ordinary index holding %d): the passkeys are lost, never opened\n", asWas, v, l.Epoch, l.Epoch)
+}
+
+// Anyone who reaches the TPM may increment E. That kills the lock, as deleting
+// E does, but opens nothing: A cannot reach the new epoch without the PIN.
+func TestAttackIncrementOnlyDestroys(t *testing.T) {
+	auth := bytes.Repeat([]byte("a"), AuthSize)
+	_, dev, l, key, rp := lockWithKey(t, auth)
+	if err := dev.withConn(func(conn transport.TPM) error { return incrementEpoch(conn, tpm2.TPMHandle(l.Handle)) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dev.Sign(l, auth, *key, rp, rp); !errors.Is(err, ErrLockInvalid) {
+		t.Fatalf("after an outside increment: want ErrLockInvalid, got %v", err)
+	}
+	fmt.Printf("EVAL\t6e-increment\tdestroys only\tE incremented by someone else, without the PIN: the lock dies, the passkeys are lost, never opened\n")
 }
 
 // nvName is the name an NV index with this public area has.

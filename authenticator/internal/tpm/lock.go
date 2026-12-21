@@ -7,8 +7,9 @@ package tpm
 //	A    PIN object under P_k: auth = PIN, DA-protected, name fixed for life
 //
 // A PIN change moves A to P_{k+1} and increments E: every older copy of A sits
-// under a parent that can never be used again. Moving A, changing its PIN and
-// incrementing E all need the PIN.
+// under a parent that can never be used again. Moving A and changing its PIN
+// need the PIN. Anyone may increment E, as anyone who reaches the TPM may
+// delete it while the owner password is empty: either only destroys the lock.
 
 import (
 	"bytes"
@@ -131,20 +132,16 @@ func (l *Lock) lockParentTemplate(k uint64) (tpm2.TPMTPublic, error) {
 	return p, err
 }
 
-// epochNVPublic is E: incremented only with the PIN, read by anyone. Not
-// ORDERLY: an orderly counter jumps forward after a power cut, which would
-// kill the current parent.
-func epochNVPublic(h tpm2.TPMHandle, pinName tpm2.TPM2BName) (tpm2.TPMSNVPublic, error) {
-	policy, err := policyDigest(
-		tpm2.PolicyCommandCode{Code: tpm2.TPMCCNVIncrement},
-		tpm2.PolicySecret{AuthHandle: tpm2.NamedHandle{Name: pinName}},
-	)
+// epochNVPublic is E: incremented and read by anyone. Not ORDERLY: an orderly
+// counter jumps forward after a power cut, which would kill the current parent.
+func epochNVPublic(h tpm2.TPMHandle) (tpm2.TPMSNVPublic, error) {
+	policy, err := policyDigest(tpm2.PolicyCommandCode{Code: tpm2.TPMCCNVIncrement})
 	return tpm2.TPMSNVPublic{
 		NVIndex: h,
 		NameAlg: tpm2.TPMAlgSHA256,
 		Attributes: tpm2.TPMANV{
 			NT:          tpm2.TPMNTCounter,
-			PolicyWrite: true, // increment only through the policy: the PIN
+			PolicyWrite: true, // through the policy, which allows only NV_Increment
 			AuthRead:    true, // empty auth value: anyone may read it
 			NoDA:        true,
 		},
@@ -213,8 +210,8 @@ func (s srk) proveSecret(sess tpm2.Session, a loaded, auth, ref []byte) error {
 }
 
 // epochSession proves E == k.
-func epochSession(conn transport.TPM, l *Lock, k uint64) (tpm2.Session, func(), error) {
-	sess, done, err := policy(conn, nil, func(sess tpm2.Session) error {
+func epochSession(conn transport.TPM, l *Lock, k uint64, opts ...tpm2.AuthOption) (tpm2.Session, func(), error) {
+	sess, done, err := policy(conn, opts, func(sess tpm2.Session) error {
 		cmd := l.epochIs(k)
 		cmd.AuthHandle = tpm2.AuthHandle{Handle: tpm2.TPMHandle(l.Handle), Name: tpm2.TPM2BName{Buffer: l.EpochName}, Auth: tpm2.PasswordAuth(nil)}
 		cmd.PolicySession = sess.Handle()
@@ -392,8 +389,18 @@ func readEpoch(conn transport.TPM, h tpm2.TPMHandle) (tpm2.TPM2BName, uint64, er
 	return pub.NVName, binary.BigEndian.Uint64(rsp.Data.Buffer), nil
 }
 
-// incrementEpoch increments E with a session that proved the PIN.
-func incrementEpoch(conn transport.TPM, h tpm2.TPMHandle, sess tpm2.Session) error {
+// incrementEpoch increments E through its policy.
+func incrementEpoch(conn transport.TPM, h tpm2.TPMHandle) error {
+	sess, done, err := policy(conn, nil, commandCode(conn, tpm2.TPMCCNVIncrement))
+	if err != nil {
+		return err
+	}
+	defer done()
+	return incrementWith(conn, h, sess)
+}
+
+// incrementWith increments the counter at h with the given authorization.
+func incrementWith(conn transport.TPM, h tpm2.TPMHandle, sess tpm2.Session) error {
 	pub, err := tpm2.NVReadPublic{NVIndex: h}.Execute(conn)
 	if err != nil {
 		return fmt.Errorf("increment epoch: %w", mapEpochError(err))
@@ -408,12 +415,6 @@ func incrementEpoch(conn transport.TPM, h tpm2.TPMHandle, sess tpm2.Session) err
 	return nil
 }
 
-// incrementSession proves the PIN for an increment of E, to use later.
-func (s srk) incrementSession(a loaded, auth []byte) (tpm2.Session, func(), error) {
-	return policy(s.conn, nil, commandCode(s.conn, tpm2.TPMCCNVIncrement),
-		func(sess tpm2.Session) error { return s.proveSecret(sess, a, auth, nil) })
-}
-
 // undefine deletes an NV index, with the empty owner authorization.
 func undefine(conn transport.TPM, h tpm2.TPMHandle, name tpm2.TPM2BName) error {
 	_, err := tpm2.NVUndefineSpace{
@@ -426,12 +427,9 @@ func undefine(conn transport.TPM, h tpm2.TPMHandle, name tpm2.TPM2BName) error {
 // ---- operations ----
 
 // NewLock sets up a lock whose PIN object has the given authorization value:
-// A, E (one NV index in the block), and P_k0.
-//
-// A is created under a primary in the null hierarchy, which the TPM forgets at
-// the next reboot, and moved to P_k0 before anything is returned. A has DA
-// protection on, which makes the TPM count wrong PINs; its sealed data is
-// random and never used.
+// E (one NV index in the block), P_k0, and A created under P_k0. No copy of A
+// exists outside an epoch. A has DA protection on, which makes the TPM count
+// wrong PINs; its sealed data is random and never used.
 func (t *TPM) NewLock(auth []byte) (*Lock, error) {
 	if err := checkAuth(auth); err != nil {
 		return nil, err
@@ -446,17 +444,11 @@ func (t *TPM) NewLock(auth []byte) (*Lock, error) {
 	}
 	var out *Lock
 	err = t.withSRK(nil, func(s srk) (err error) {
-		a, pinPub, err := s.tempPIN(tmpl, auth, seal)
-		if err != nil {
-			return err
-		}
-		defer flush(s.conn, a.handle)
-
 		h, err := freeEpochHandle(s.conn)
 		if err != nil {
 			return err
 		}
-		pub, err := epochNVPublic(h, a.name)
+		pub, err := epochNVPublic(h)
 		if err != nil {
 			return err
 		}
@@ -475,58 +467,31 @@ func (t *TPM) NewLock(auth []byte) (*Lock, error) {
 			}
 		}()
 
-		// The first increment: the TPM starts E above any counter it ever had.
-		inc, done, err := s.incrementSession(a, auth)
-		if err != nil {
+		// The first increment: the TPM starts E above any counter it deleted.
+		if err := incrementEpoch(s.conn, h); err != nil {
 			return err
 		}
-		err = incrementEpoch(s.conn, h, inc)
-		done()
-		if err != nil {
-			return err
-		}
-		l := &Lock{SRKName: s.name.Buffer, Handle: uint32(h)}
 		name, k, err := readEpoch(s.conn, h)
 		if err != nil {
 			return err
 		}
-		l.EpochName, l.Epoch = name.Buffer, k
-		l.PIN.Public = pinPub
-
-		parent, err := s.newParent(l, k)
-		if err != nil {
+		l := &Lock{SRKName: s.name.Buffer, Handle: uint32(h), EpochName: name.Buffer, Epoch: k}
+		if l.Parent, err = s.newParent(l, k); err != nil {
 			return err
 		}
-		p, err := s.load(parent)
+		p, err := s.load(l.Parent)
 		if err != nil {
 			return err
 		}
 		defer flush(s.conn, p.handle)
-		dup, err := s.moveTo(a, p, auth)
+		// Salted and encrypted, so the PIN's value is not visible on the TPM bus.
+		sess, done, err := epochSession(s.conn, l, k, tpm2.Salted(s.handle, s.pub), tpm2.AESEncryption(128, tpm2.EncryptIn))
 		if err != nil {
 			return err
 		}
-		out, err = s.finish(l, &Pending{Epoch: k, Parent: parent, Duplicate: dup.Duplicate.Buffer, Seed: dup.OutSymSeed.Buffer}, p)
-		return err
-	})
-	return out, err
-}
-
-// tempPIN creates A under a null-hierarchy primary and loads it there.
-func (s srk) tempPIN(tmpl tpm2.TPMTPublic, auth, seal []byte) (loaded, []byte, error) {
-	null, err := tpm2.CreatePrimary{
-		PrimaryHandle: tpm2.AuthHandle{Handle: tpm2.TPMRHNull, Auth: tpm2.PasswordAuth(nil)},
-		InPublic:      tpm2.New2B(tpm2.ECCSRKTemplate),
-	}.Execute(s.conn)
-	if err != nil {
-		return loaded{}, nil, fmt.Errorf("create temporary parent: %w", mapError(err))
-	}
-	defer flush(s.conn, null.ObjectHandle)
-	parent := loaded{null.ObjectHandle, null.Name}
-	var w Wrapped
-	err = s.withSession(nil, func(session tpm2.Session) error {
+		defer done()
 		rsp, err := tpm2.Create{
-			ParentHandle: parent.auth(session),
+			ParentHandle: p.auth(sess),
 			InSensitive: tpm2.TPM2BSensitiveCreate{Sensitive: &tpm2.TPMSSensitiveCreate{
 				UserAuth: tpm2.TPM2BAuth{Buffer: auth},
 				Data:     tpm2.NewTPMUSensitiveCreate(&tpm2.TPM2BSensitiveData{Buffer: seal}),
@@ -534,19 +499,13 @@ func (s srk) tempPIN(tmpl tpm2.TPMTPublic, auth, seal []byte) (loaded, []byte, e
 			InPublic: tpm2.New2B(tmpl),
 		}.Execute(s.conn)
 		if err != nil {
-			return fmt.Errorf("create PIN object: %w", mapError(err))
+			return fmt.Errorf("create PIN object: %w", mapEpochError(err))
 		}
-		w = Wrapped{Private: rsp.OutPrivate.Buffer, Public: rsp.OutPublic.Bytes()}
+		l.PIN = Wrapped{Private: rsp.OutPrivate.Buffer, Public: rsp.OutPublic.Bytes()}
+		out = l
 		return nil
-	}, tpm2.AESEncryption(128, tpm2.EncryptIn))
-	if err != nil {
-		return loaded{}, nil, err
-	}
-	a, err := loadUnder(s.conn, parent.auth(tpm2.PasswordAuth(nil)), w)
-	if err != nil {
-		return loaded{}, nil, fmt.Errorf("load PIN object: %w", mapError(err))
-	}
-	return a, w.Public, nil
+	})
+	return out, err
 }
 
 // CheckPIN proves the authorization value to the TPM.
@@ -595,11 +554,6 @@ func (t *TPM) Rotate(l *Lock, oldAuth, newAuth []byte, save func(*Pending) error
 			return err
 		}
 		defer flush(s.conn, a.handle)
-		inc, doneInc, err := s.incrementSession(a, newAuth)
-		if err != nil {
-			return err
-		}
-		defer doneInc()
 
 		// Round 2: SRK, A, P_{k+1}. Move A, save, increment, import.
 		np, err := s.load(next)
@@ -615,7 +569,7 @@ func (t *TPM) Rotate(l *Lock, oldAuth, newAuth []byte, save func(*Pending) error
 		if err := save(pending); err != nil {
 			return fmt.Errorf("save pending rotation: %w", err)
 		}
-		if err := incrementEpoch(s.conn, tpm2.TPMHandle(l.Handle), inc); err != nil {
+		if err := incrementEpoch(s.conn, tpm2.TPMHandle(l.Handle)); err != nil {
 			return err
 		}
 		out, err = s.finish(l, pending, np)
