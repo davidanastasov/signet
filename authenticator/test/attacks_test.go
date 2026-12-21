@@ -80,13 +80,10 @@ func TestAttackRollback(t *testing.T) {
 	if err := w.register(t, a, true); err != nil {
 		t.Fatal(err)
 	}
-	saved := map[string][]byte{}
-	for _, name := range []string{"lock.json", "lock.json.1"} {
-		data, err := os.ReadFile(filepath.Join(w.dir, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		saved[name] = data
+	lockFile := filepath.Join(w.dir, "lock.json")
+	saved, err := os.ReadFile(lockFile)
+	if err != nil {
+		t.Fatal(err)
 	}
 	const newPIN = "e2e-new-pin"
 	if err := w.vault.ChangePIN(pin, newPIN); err != nil {
@@ -96,10 +93,8 @@ func TestAttackRollback(t *testing.T) {
 	if _, err := w.login(t, a); err != nil {
 		t.Fatal(err)
 	}
-	for name, data := range saved {
-		if err := os.WriteFile(filepath.Join(w.dir, name), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(lockFile, saved, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	for _, p := range []string{pin, newPIN} {
 		w.pin = p

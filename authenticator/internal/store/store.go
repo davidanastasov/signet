@@ -33,36 +33,98 @@ type Credential struct {
 	Created     time.Time   `json:"created"`
 }
 
-// Lock is everything needed to check a PIN, except the PIN and the TPM. It is
-// written only at setup and at a PIN change.
+// Lock is lock.json: everything needed to check a PIN, except the PIN and the
+// TPM. It is written only at setup and at a PIN change.
 type Lock struct {
 	Lock       tpm.Lock `json:"lock"`
 	Salt       []byte   `json:"salt"`
 	Iterations int      `json:"iterations"`
-	// Pending is a PIN change saved before the TPM's epoch counter moved; the
-	// next use finishes or drops it.
-	Pending *Pending `json:"pending,omitempty"`
 }
 
-// Pending is a PIN change in progress: the moved PIN object and the new salt.
+// Pending is lock.next.json: a PIN change saved before the TPM's epoch counter
+// moved, with the moved PIN object and the new salt. The next use finishes or
+// drops it.
 type Pending struct {
 	tpm.Pending
 	Salt       []byte `json:"salt"`
 	Iterations int    `json:"iterations"`
 }
 
-// version is the format of both files.
-const version = 2
+// epochJSON is E, as both files show it.
+type epochJSON struct {
+	Handle uint32 `json:"handle,omitempty"`
+	Name   []byte `json:"name,omitempty"`
+	Value  uint64 `json:"value"`
+}
 
-// lockFile is lock.json, or one of its copies.
-type lockFile struct {
-	Version int `json:"version"`
-	Lock
+// lockJSON is the shape of lock.json: each part on its own, the PIN derivation
+// with A.
+type lockJSON struct {
+	SRKName []byte      `json:"srkName"`
+	Epoch   epochJSON   `json:"epoch"`
+	Parent  tpm.Wrapped `json:"parent"`
+	PIN     struct {
+		tpm.Wrapped
+		Salt       []byte `json:"salt"`
+		Iterations int    `json:"iterations"`
+	} `json:"pin"`
+}
+
+func (l Lock) MarshalJSON() ([]byte, error) {
+	var j lockJSON
+	j.SRKName, j.Parent = l.Lock.SRKName, l.Lock.Parent
+	j.Epoch = epochJSON{l.Lock.Handle, l.Lock.EpochName, l.Lock.Epoch}
+	j.PIN.Wrapped, j.PIN.Salt, j.PIN.Iterations = l.Lock.PIN, l.Salt, l.Iterations
+	return json.Marshal(j)
+}
+
+func (l *Lock) UnmarshalJSON(data []byte) error {
+	var j lockJSON
+	if err := json.Unmarshal(data, &j); err != nil {
+		return err
+	}
+	*l = Lock{
+		Lock: tpm.Lock{SRKName: j.SRKName, Handle: j.Epoch.Handle, EpochName: j.Epoch.Name,
+			Epoch: j.Epoch.Value, Parent: j.Parent, PIN: j.PIN.Wrapped},
+		Salt: j.PIN.Salt, Iterations: j.PIN.Iterations,
+	}
+	return nil
+}
+
+// pendingJSON is the shape of lock.next.json, matching lock.json.
+type pendingJSON struct {
+	Epoch  epochJSON   `json:"epoch"`
+	Parent tpm.Wrapped `json:"parent"`
+	PIN    struct {
+		Duplicate  []byte `json:"duplicate"`
+		Seed       []byte `json:"seed"`
+		Salt       []byte `json:"salt"`
+		Iterations int    `json:"iterations"`
+	} `json:"pin"`
+}
+
+func (p Pending) MarshalJSON() ([]byte, error) {
+	var j pendingJSON
+	j.Epoch.Value, j.Parent = p.Epoch, p.Parent
+	j.PIN.Duplicate, j.PIN.Seed, j.PIN.Salt, j.PIN.Iterations = p.Duplicate, p.Seed, p.Salt, p.Iterations
+	return json.Marshal(j)
+}
+
+func (p *Pending) UnmarshalJSON(data []byte) error {
+	var j pendingJSON
+	if err := json.Unmarshal(data, &j); err != nil {
+		return err
+	}
+	*p = Pending{
+		Pending:    tpm.Pending{Epoch: j.Epoch.Value, Parent: j.Parent, Duplicate: j.PIN.Duplicate, Seed: j.PIN.Seed},
+		Salt:       j.PIN.Salt,
+		Iterations: j.PIN.Iterations,
+	}
+	return nil
 }
 
 // state is passkeys.json. One file, replaced atomically, cannot be half updated.
 type state struct {
-	Version     int          `json:"version"`
 	Credentials []Credential `json:"credentials,omitempty"`
 	// Counters holds signature counters by hash of the credential ID, so it also
 	// works for credentials that are not resident without storing their IDs.
@@ -103,8 +165,8 @@ func ForUser(root string, uid uint32) (*Store, error) {
 // The files of one user.
 const (
 	passkeysFile = "passkeys.json"
-	lockName     = "lock.json"
-	lockCopy     = "lock.json.1"
+	lockFile     = "lock.json"
+	pendingFile  = "lock.next.json"
 )
 
 func (s *Store) path(name string) string { return filepath.Join(s.dir, name) }
@@ -125,8 +187,8 @@ func (s *Store) flocked(fn func() error) error {
 // locked runs fn on the passkeys and, if fn asks for it, saves the result.
 func (s *Store) locked(fn func(*state) (save bool, err error)) error {
 	return s.flocked(func() error {
-		st := state{Version: version}
-		if err := s.read(passkeysFile, &st, &st.Version); err != nil && !errors.Is(err, os.ErrNotExist) {
+		var st state
+		if err := s.read(passkeysFile, &st); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		save, err := fn(&st)
@@ -137,8 +199,8 @@ func (s *Store) locked(fn func(*state) (save bool, err error)) error {
 	})
 }
 
-// read decodes a file of the current version.
-func (s *Store) read(name string, v any, ver *int) error {
+// read decodes a file.
+func (s *Store) read(name string, v any) error {
 	data, err := os.ReadFile(s.path(name))
 	if err != nil {
 		return err
@@ -146,37 +208,20 @@ func (s *Store) read(name string, v any, ver *int) error {
 	if err := json.Unmarshal(data, v); err != nil {
 		return fmt.Errorf("%s is damaged: %w", s.path(name), err)
 	}
-	if *ver != version {
-		return fmt.Errorf("%s has unsupported version %d", s.path(name), *ver)
-	}
 	return nil
 }
 
-// readLock returns the lock, nil if there is none. If lock.json is damaged or
-// missing, its copy is used, so losing one copy loses nothing.
-func (s *Store) readLock() (*Lock, error) {
-	var f lockFile
-	err := s.read(lockName, &f, &f.Version)
-	if err == nil {
-		return &f.Lock, nil
-	}
-	f = lockFile{}
-	cerr := s.read(lockCopy, &f, &f.Version)
-	switch {
-	case cerr == nil:
-		return &f.Lock, nil
-	case errors.Is(err, os.ErrNotExist) && errors.Is(cerr, os.ErrNotExist):
+// readOptional decodes a file into a new T, or returns nil if there is none.
+func readOptional[T any](s *Store, name string) (*T, error) {
+	v := new(T)
+	err := s.read(name, v)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
-	return nil, errors.Join(err, cerr)
+	return v, err
 }
 
-// writeLock writes both copies of the lock, the main one first.
-func (s *Store) writeLock(l *Lock) error {
-	f := lockFile{Version: version, Lock: *l}
-	return errors.Join(s.write(lockName, &f), s.write(lockCopy, &f))
-}
-
+// write replaces a file atomically: a temporary file, synced, then renamed.
 func (s *Store) write(name string, v any) error {
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
@@ -204,13 +249,17 @@ func (s *Store) write(name string, v any) error {
 	return errors.Join(dir.Sync(), dir.Close())
 }
 
-// Lock returns the lock, or nil if no PIN is set.
-func (s *Store) Lock() (l *Lock, err error) {
+// Lock returns the lock, or nil if no PIN is set, and a PIN change in
+// progress, or nil if there is none.
+func (s *Store) Lock() (l *Lock, p *Pending, err error) {
 	err = s.flocked(func() error {
-		l, err = s.readLock()
+		if l, err = readOptional[Lock](s, lockFile); err != nil {
+			return err
+		}
+		p, err = readOptional[Pending](s, pendingFile)
 		return err
 	})
-	return l, err
+	return l, p, err
 }
 
 // ErrPINExists means a PIN is already set.
@@ -220,20 +269,34 @@ var ErrPINExists = errors.New("a PIN is already set")
 // existing credential would stop working.
 func (s *Store) CreateLock(l Lock) error {
 	return s.flocked(func() error {
-		old, err := s.readLock()
-		if err != nil {
+		switch _, err := os.Stat(s.path(lockFile)); {
+		case err == nil:
+			return ErrPINExists
+		case !errors.Is(err, os.ErrNotExist):
 			return err
 		}
-		if old != nil {
-			return ErrPINExists
-		}
-		return s.writeLock(&l)
+		return s.write(lockFile, &l)
 	})
 }
 
-// SaveLock replaces the lock: a pending PIN change, or its result.
+// SavePending stores a PIN change before the TPM's epoch counter moves.
+func (s *Store) SavePending(p Pending) error {
+	return s.flocked(func() error { return s.write(pendingFile, &p) })
+}
+
+// SaveLock replaces the lock and ends a PIN change in progress. If the
+// removal of lock.next.json is lost in a crash, the next use drops it: the
+// epoch counter then equals the lock's epoch.
 func (s *Store) SaveLock(l Lock) error {
-	return s.flocked(func() error { return s.writeLock(&l) })
+	return s.flocked(func() error {
+		if err := s.write(lockFile, &l); err != nil {
+			return err
+		}
+		if err := os.Remove(s.path(pendingFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	})
 }
 
 // Remove deletes the user's folder and everything in it.

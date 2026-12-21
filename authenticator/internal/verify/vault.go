@@ -80,7 +80,7 @@ func newSalt() ([]byte, error) {
 
 // HasPIN reports whether a PIN is set.
 func (v *Vault) HasPIN() (bool, error) {
-	l, err := v.store.Lock()
+	l, _, err := v.store.Lock()
 	return l != nil, err
 }
 
@@ -131,9 +131,7 @@ func (v *Vault) ChangePIN(oldPIN, newPIN string) error {
 	var l *tpm.Lock
 	err = v.counted(func() (err error) {
 		l, err = v.tpm.Rotate(&rec.Lock, oldAuth, newAuth, func(p *tpm.Pending) error {
-			pending := *rec
-			pending.Pending = &store.Pending{Pending: *p, Salt: salt, Iterations: iterations}
-			return v.store.SaveLock(pending)
+			return v.store.SavePending(store.Pending{Pending: *p, Salt: salt, Iterations: iterations})
 		})
 		return err
 	})
@@ -146,7 +144,7 @@ func (v *Vault) ChangePIN(oldPIN, newPIN string) error {
 // Reset deletes the user's lock, epoch counter and passkeys, so that a new PIN
 // can be set.
 func (v *Vault) Reset() error {
-	l, err := v.store.Lock()
+	l, _, err := v.store.Lock()
 	switch {
 	case err != nil:
 		return err
@@ -219,22 +217,21 @@ func (v *Vault) unlock(pin string) (*store.Lock, []byte, error) {
 
 // record returns the lock, after finishing a PIN change that was cut short.
 func (v *Vault) record() (*store.Lock, error) {
-	rec, err := v.store.Lock()
+	rec, pending, err := v.store.Lock()
 	if err == nil && rec == nil {
 		err = ErrNoPIN
 	}
-	if err != nil || rec.Pending == nil {
+	if err != nil || pending == nil {
 		return rec, err
 	}
-	done, err := v.tpm.Complete(&rec.Lock, &rec.Pending.Pending)
+	done, err := v.tpm.Complete(&rec.Lock, &pending.Pending)
 	if err != nil {
 		return nil, fmt.Errorf("finish PIN change: %w", err)
 	}
-	next := store.Lock{Lock: rec.Lock, Salt: rec.Salt, Iterations: rec.Iterations} // never reached the TPM
-	if done != nil {
-		next = store.Lock{Lock: *done, Salt: rec.Pending.Salt, Iterations: rec.Pending.Iterations}
+	if done != nil { // otherwise it never reached the TPM, and rec stays
+		rec = &store.Lock{Lock: *done, Salt: pending.Salt, Iterations: pending.Iterations}
 	}
-	return &next, v.store.SaveLock(next)
+	return rec, v.store.SaveLock(*rec)
 }
 
 // CheckPIN has the TPM check the PIN.

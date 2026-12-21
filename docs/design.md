@@ -95,8 +95,9 @@ defined again, it starts above the highest value any counter on the TPM has held
   is moved into it with `Duplicate` and `Import`. If a step fails after E is defined, E is deleted again.
 - **Use**: load P_k, load A under it with a policy session that proves E == k, flush P_k, then as before.
 - **PIN change** (`Rotate`): change A's PIN under P_k (that copy is never saved), make P_{k+1}, move A to it, save the
-  move as a pending rotation in the lock, increment E, import A, save the new lock. A crash after the increment is
-  finished on the next use (`Complete`); one before it leaves the old lock valid and the pending rotation is dropped.
+  move as a pending rotation in `lock.next.json`, increment E, import A, save the new lock and delete
+  `lock.next.json`. A crash after the increment is finished on the next use (`Complete`); one before it leaves the old
+  lock valid and the pending rotation is dropped.
   Operations load in rounds: raw TPMs and swtpm hold three loaded objects.
 - Every older copy of A sits under a parent that can never be used again: the old lock gives `ErrLockInvalid`
   (`TestAttackRollback`), D-Bus `Failed`.
@@ -199,11 +200,11 @@ path).
 <root>/<uid>/            mode 0700
   passkeys.json          mode 0600, replaced atomically; written at every registration, deletion and signature
   lock.json              mode 0600, replaced atomically; written only at setup and at a PIN change
-  lock.json.1            the same lock, written right after lock.json
+  lock.next.json         mode 0600, only during a PIN change
   flock                  flock file, held while any of them is read or written
 ```
 
-Both files are JSON with `"version": 2`. `passkeys.json`:
+The files are JSON, with no version field: there is one format so far. `passkeys.json`:
 
 | Key | Content |
 | --- | --- |
@@ -215,14 +216,18 @@ Both files are JSON with `"version": 2`. `passkeys.json`:
 
 | Key | Content |
 | --- | --- |
-| `lock` | `srkName`, `handle` and `epochName` (E), `epoch` (k), `parent` (P_k), `pin` (A under P_k), each blob as `private`, `public` |
-| `salt`, `iterations` | PIN derivation |
-| `pending` | only during a PIN change: `epoch` (k+1), `parent` (P_{k+1}), `duplicate` and `seed` (A moved), and the new `salt`, `iterations` |
+| `srkName` | the SRK's name when the lock was made |
+| `epoch` | E: `handle`, `name`, `value` (k) |
+| `parent` | P_k: `private`, `public` |
+| `pin` | A under P_k: `private`, `public`, and the PIN derivation `salt`, `iterations` |
+
+`lock.next.json`, a PIN change saved before E is incremented, has the same shape: `epoch.value` (k+1), `parent`
+(P_{k+1}), and `pin` with `duplicate`, `seed` (A moved to P_{k+1}) and the new `salt`, `iterations`. Saving the new lock
+deletes it. If a crash loses that deletion, the next use finds E equal to the lock's epoch and drops it.
 
 Writes go to a temp file in the same folder, `fsync`, `rename`, `fsync` of the folder: no half-updated file. Every call
 re-reads the files under the flock. A counter is on disk before the signature is released, so a crash cannot repeat a
-value. The lock is read from `lock.json`, or from its copy if that is damaged or missing: one bad copy loses nothing. An
-unknown `version` or a damaged file without a good copy is an error, not a reset.
+value. A damaged file is an error, not a reset. A lost or damaged `lock.json` loses every passkey: keep a backup.
 
 Backups: a backup of `passkeys.json` works with the current lock (passkeys made since are missing); a `lock.json` works
 only if it is from the current epoch, so it must be backed up again after every PIN change.
@@ -354,9 +359,11 @@ Each was checked against the code and tests.
   stored although the site never receives it, and a resident credential replaces the older one for the same site and
   user ID, so the working passkey of that account can be lost. Cancel during the dialog sends nothing to the service.
   Checking that the caller is still connected before storing would narrow the window, not close it.
-- **PIN phishing.** The dialog program comes from `SIGNET_PINENTRY` or `PATH`. A fake dialog by malware of the same user
-  receives the PIN, and a stolen PIN signs from this machine. A PIN typed into a desktop session is only as safe as the
-  session.
+- **PIN phishing.** The dialog program is the first pinentry on `PATH`; `SIGNET_PINENTRY` works only in test builds
+  (`-tags signettest`). A fake dialog by malware of the same user (a changed `PATH`, a rewritten native-messaging
+  manifest) receives the PIN, and a stolen PIN signs from this machine. pinentry itself stays dumpable (it calls `mlock`,
+  not `PR_SET_DUMPABLE`), so with `ptrace_scope` 0, or from the browser that started it, its memory can be read. A PIN
+  typed into a desktop session is only as safe as the session: Linux has no trusted input path for it.
 - **Unwanted dialogs.** Any program of the user can start `signet-host` with any origin; a dialog naming that site
   appears (`TestAttackRunsNativeHost`). If the user types the PIN, the program gets one sign-in.
 - **Account names are readable without a PIN** by the user's own programs (`FindCredentials`, `ListCredentials`).

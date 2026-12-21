@@ -155,7 +155,7 @@ func TestDBusRoundTrip(t *testing.T) {
 		t.Fatalf("found %v for an unknown site: %v", none, err)
 	}
 	// The state is in the caller's own folder.
-	for _, name := range []string{"passkeys.json", "lock.json", "lock.json.1"} {
+	for _, name := range []string{"passkeys.json", "lock.json"} {
 		if _, err := os.Stat(filepath.Join(d.state, strconv.Itoa(os.Getuid()), name)); err != nil {
 			t.Fatal(err)
 		}

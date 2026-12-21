@@ -12,13 +12,13 @@ func testLock(epoch uint64) Lock {
 	return Lock{Lock: tpm.Lock{Handle: uint32(tpm.EpochFirst), Epoch: epoch}, Salt: []byte("salt"), Iterations: 1}
 }
 
-func TestLockCopies(t *testing.T) {
+func TestLockAndPending(t *testing.T) {
 	s, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l, err := s.Lock(); err != nil || l != nil {
-		t.Fatalf("empty store: %v, %v", l, err)
+	if l, p, err := s.Lock(); err != nil || l != nil || p != nil {
+		t.Fatalf("empty store: %v, %v, %v", l, p, err)
 	}
 	if err := s.CreateLock(testLock(5)); err != nil {
 		t.Fatal(err)
@@ -26,32 +26,26 @@ func TestLockCopies(t *testing.T) {
 	if err := s.CreateLock(testLock(6)); !errors.Is(err, ErrPINExists) {
 		t.Fatalf("second lock: want ErrPINExists, got %v", err)
 	}
-	if err := s.SaveLock(testLock(7)); err != nil {
+	// A PIN change in progress sits beside the lock until the new lock is saved.
+	if err := s.SavePending(Pending{Pending: tpm.Pending{Epoch: 6, Seed: []byte("seed")}}); err != nil {
 		t.Fatal(err)
 	}
-	// One damaged or missing copy loses nothing.
-	for _, damage := range []func(string) error{
-		func(p string) error { return os.WriteFile(p, []byte("{garbage"), 0o600) },
-		os.Remove,
-	} {
-		if err := damage(s.path(lockName)); err != nil {
-			t.Fatal(err)
-		}
-		l, err := s.Lock()
-		if err != nil || l == nil || l.Lock.Epoch != 7 {
-			t.Fatalf("after damage: %+v, %v", l, err)
-		}
-		if err := s.SaveLock(*l); err != nil { // repairs it
-			t.Fatal(err)
-		}
+	l, p, err := s.Lock()
+	if err != nil || l.Lock.Epoch != 5 || l.Lock.Handle != uint32(tpm.EpochFirst) || string(l.Salt) != "salt" ||
+		p == nil || p.Epoch != 6 || string(p.Seed) != "seed" {
+		t.Fatalf("with a pending change: %+v, %+v, %v", l, p, err)
 	}
-	if err := os.WriteFile(s.path(lockCopy), []byte("{garbage"), 0o600); err != nil {
+	if err := s.SaveLock(testLock(6)); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(s.path(lockName), []byte("{garbage"), 0o600); err != nil {
+	if l, p, err = s.Lock(); err != nil || l.Lock.Epoch != 6 || p != nil {
+		t.Fatalf("after saving: %+v, %+v, %v", l, p, err)
+	}
+	// A damaged lock is an error, never "no PIN".
+	if err := os.WriteFile(s.path(lockFile), []byte("{garbage"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Lock(); err == nil {
-		t.Fatal("both copies damaged, but no error")
+	if _, _, err := s.Lock(); err == nil {
+		t.Fatal("damaged lock, but no error")
 	}
 }

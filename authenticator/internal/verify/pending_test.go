@@ -35,9 +35,7 @@ func TestPendingPINChange(t *testing.T) {
 		}
 		crash := errors.New("crash")
 		_, err = dev.Rotate(&rec.Lock, oldAuth, newAuth, func(p *tpm.Pending) error {
-			pending := *rec
-			pending.Pending = &store.Pending{Pending: *p, Salt: rec.Salt, Iterations: rec.Iterations}
-			if err := st.SaveLock(pending); err != nil {
+			if err := st.SavePending(store.Pending{Pending: *p, Salt: rec.Salt, Iterations: rec.Iterations}); err != nil {
 				return err
 			}
 			if !crashAfterIncrement {
@@ -59,8 +57,8 @@ func TestPendingPINChange(t *testing.T) {
 		if err := v.CheckPIN(wrong); !errors.Is(err, tpm.ErrWrongPIN) {
 			t.Fatalf("crash after increment %v: want ErrWrongPIN, got %v", crashAfterIncrement, err)
 		}
-		if l, err := st.Lock(); err != nil || l.Pending != nil {
-			t.Fatalf("pending change left: %+v, %v", l, err)
+		if _, p, err := st.Lock(); err != nil || p != nil {
+			t.Fatalf("pending change left: %+v, %v", p, err)
 		}
 	}
 }
