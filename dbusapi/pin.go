@@ -18,11 +18,13 @@ func PINPipe(pin string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	_, err = io.WriteString(w, pin) // far below the pipe's buffer, so it never blocks
 	if err = errors.Join(err, w.Close()); err != nil {
 		_ = r.Close()
 		return nil, err
 	}
+
 	return r, nil
 }
 

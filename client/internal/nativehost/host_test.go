@@ -82,10 +82,12 @@ func TestBadRequests(t *testing.T) {
 		if err := h.Serve(context.Background(), &in, &out); err != nil {
 			t.Fatal(err)
 		}
+
 		msg, err := readMessage(&out)
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		var rsp Response
 		if err := json.Unmarshal(msg, &rsp); err != nil || rsp.Error == nil || rsp.Error.Name != c.want {
 			t.Errorf("%s: got %s, want %s", name, msg, c.want)

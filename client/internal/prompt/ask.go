@@ -30,37 +30,45 @@ func Verify(ctx context.Context, dialogs Pinentry, c Ceremony, try func(pin stri
 	if c.Register {
 		verb, button = "Create a passkey for", "Create"
 	}
+
 	if c.Delete {
 		verb, button = "Delete your passkey for", "Delete"
 	}
+
 	d := Dialog{Description: verb + " " + Clean(c.RPID), OK: button}
 	if c.Account != "" {
 		d.Description += "\nAccount: " + Clean(c.Account)
 	}
+
 	var last error = dbusapi.WrongPIN{Left: -1}
 	for range maxTries {
 		pin, err := dialogs.AskPIN(ctx, d)
 		if err != nil {
 			return err
 		}
+
 		if pin == "" {
 			// Not worth one of the limited attempts.
 			d.Error = "Enter your PIN."
 			continue
 		}
+
 		last = try(pin)
 		var wrong dbusapi.WrongPIN
 		if !errors.As(last, &wrong) {
 			return last
 		}
+
 		d.Error = "Wrong PIN."
 		if wrong.Left >= 0 {
 			d.Error = fmt.Sprintf("Wrong PIN. %d attempts left.", wrong.Left)
 		}
+
 		if wrong.Left == 0 {
 			return last
 		}
 	}
+
 	return last
 }
 
@@ -70,9 +78,11 @@ func NewPIN(ctx context.Context, dialogs Pinentry) (string, error) {
 	if err != nil {
 		return "", err
 	}
+
 	second, err := dialogs.AskPIN(ctx, Dialog{Description: "Repeat the new PIN."})
 	if err == nil && first != second {
 		err = errors.New("the PINs differ")
 	}
+
 	return first, err
 }

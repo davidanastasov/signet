@@ -21,8 +21,10 @@ func (b *b64) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &s); err != nil {
 		return err
 	}
+
 	out, err := base64.RawURLEncoding.DecodeString(s)
 	*b = out
+
 	return err
 }
 
@@ -139,11 +141,14 @@ func readMessage(r io.Reader) ([]byte, error) {
 	if err := binary.Read(r, binary.NativeEndian, &size); err != nil {
 		return nil, err
 	}
+
 	if size > maxMessage {
 		return nil, fmt.Errorf("message of %d bytes is too long", size)
 	}
+
 	msg := make([]byte, size)
 	_, err := io.ReadFull(r, msg)
+
 	return msg, err
 }
 
@@ -152,12 +157,16 @@ func writeMessage(w io.Writer, v any) error {
 	if err != nil {
 		return err
 	}
+
 	if len(data) > maxMessage {
 		return errors.New("answer is too long")
 	}
+
 	if err := binary.Write(w, binary.NativeEndian, uint32(len(data))); err != nil { //nolint:gosec // bounded above
 		return err
 	}
+
 	_, err = w.Write(data)
+
 	return err
 }

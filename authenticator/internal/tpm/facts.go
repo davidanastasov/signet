@@ -58,6 +58,7 @@ func (t *TPM) Facts() (f Facts, err error) {
 		if err != nil {
 			return err
 		}
+
 		f.SpecRevision = fixed[tpm2.TPMPTRevision]
 		f.Manufacturer = strings.TrimRight(string(binary.BigEndian.AppendUint32(nil, fixed[tpm2.TPMPTManufacturer])), "\x00 ")
 		f.FirmwareVersion = uint64(fixed[tpm2.TPMPTFirmwareVersion1])<<32 | uint64(fixed[tpm2.TPMPTFirmwareVersion2])
@@ -66,6 +67,7 @@ func (t *TPM) Facts() (f Facts, err error) {
 		if err != nil {
 			return err
 		}
+
 		// Bits of TPMA_PERMANENT (spec part 2, 8.6).
 		perm := vars[tpm2.TPMPTPermanent]
 		f.OwnerAuthSet = perm&(1<<0) != 0
@@ -76,8 +78,10 @@ func (t *TPM) Facts() (f Facts, err error) {
 		f.LockoutRecovery = vars[tpm2.TPMPTLockoutRecovery]
 
 		f.Missing, err = missingCommands(conn)
+
 		return err
 	})
+
 	return f, err
 }
 
@@ -93,21 +97,26 @@ func properties(conn transport.TPM, first, last tpm2.TPMPT) (map[tpm2.TPMPT]uint
 		if err != nil {
 			return nil, fmt.Errorf("read TPM properties: %w", err)
 		}
+
 		props, err := rsp.CapabilityData.Data.TPMProperties()
 		if err != nil {
 			return nil, err
 		}
+
 		if len(props.TPMProperty) == 0 {
 			break
 		}
+
 		for _, p := range props.TPMProperty {
 			out[p.Property] = p.Value
 			next = p.Property + 1
 		}
+
 		if !rsp.MoreData {
 			break
 		}
 	}
+
 	return out, nil
 }
 
@@ -123,23 +132,28 @@ func missingCommands(conn transport.TPM) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read TPM commands: %w", err)
 		}
+
 		cmds, err := rsp.CapabilityData.Data.Command()
 		if err != nil {
 			return nil, err
 		}
+
 		for _, c := range cmds.CommandAttributes {
 			have[tpm2.TPMCC(c.CommandIndex)] = true
 			next = uint32(c.CommandIndex) + 1
 		}
+
 		if !rsp.MoreData || len(cmds.CommandAttributes) == 0 {
 			break
 		}
 	}
+
 	var missing []string
 	for _, n := range needed {
 		if !have[n.cc] {
 			missing = append(missing, n.name)
 		}
 	}
+
 	return missing, nil
 }

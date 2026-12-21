@@ -35,6 +35,7 @@ func run(n int) (err error) {
 	if err != nil {
 		return err
 	}
+
 	auth := bytes.Repeat([]byte("x"), tpm.AuthSize)
 	rp := sha256.Sum256([]byte("latency.example"))
 	var lock *tpm.Lock
@@ -50,7 +51,9 @@ func run(n int) (err error) {
 				return err
 			}
 		}
+
 		lock, err = dev.NewLock(auth)
+
 		return err
 	}
 	noSave := func(*tpm.Pending) error { return nil }
@@ -67,6 +70,7 @@ func run(n int) (err error) {
 			if err == nil {
 				lock = next
 			}
+
 			return err
 		}},
 	}
@@ -78,11 +82,14 @@ func run(n int) (err error) {
 			if err := s.fn(); err != nil {
 				return fmt.Errorf("%s: %w", s.name, err)
 			}
+
 			times = append(times, time.Since(start))
 		}
+
 		slices.Sort(times)
 		ms := func(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 		fmt.Printf("| %s | %.1f | %.1f |\n", s.name, ms(times[n/2]), ms(times[n-1]))
 	}
+
 	return nil
 }

@@ -78,14 +78,17 @@ func (a *Authenticator) MakeCredential(req MakeCredentialRequest, pin string) (*
 	if req.RPID == "" || len(req.UserID) == 0 || len(req.UserID) > 64 {
 		return nil, fmt.Errorf("%w: RP ID and a user ID of 1 to 64 bytes are required", ErrInvalidRequest)
 	}
+
 	if !slices.Contains(req.Algorithms, AlgES256) {
 		return nil, ErrUnsupportedAlgorithm
 	}
+
 	rpIDHash := sha256.Sum256([]byte(req.RPID))
 
 	if pin == "" {
 		return nil, ErrNotVerified
 	}
+
 	if err := a.keys.CheckPIN(pin); err != nil {
 		return nil, err
 	}
@@ -95,6 +98,7 @@ func (a *Authenticator) MakeCredential(req MakeCredentialRequest, pin string) (*
 	if err != nil {
 		return nil, err
 	}
+
 	if len(req.ExcludeList) > 0 && len(existing) > 0 {
 		return nil, ErrCredentialExcluded
 	}
@@ -103,23 +107,28 @@ func (a *Authenticator) MakeCredential(req MakeCredentialRequest, pin string) (*
 	if err != nil {
 		return nil, err
 	}
+
 	id := encodeWrappedID(*key)
 	if req.ResidentKey {
 		id = make([]byte, 32)
 		if _, err := rand.Read(id); err != nil {
 			return nil, err
 		}
+
 		id[0] = 0 // cannot be mistaken for a wrapped ID
 	}
+
 	attested, err := encodeAttestedCredential(id, pub)
 	if err != nil {
 		return nil, err
 	}
+
 	authData := encodeAuthData(rpIDHash, flagUP|flagUV|flagAT, 0, attested)
 	attestation, err := encodeAttestation(authData)
 	if err != nil {
 		return nil, err
 	}
+
 	if req.ResidentKey {
 		err := a.store.Put(store.Credential{
 			ID: id, RPID: req.RPID, RPName: req.RPName,
@@ -130,6 +139,7 @@ func (a *Authenticator) MakeCredential(req MakeCredentialRequest, pin string) (*
 			return nil, err
 		}
 	}
+
 	return &MakeCredentialResponse{id, authData, attestation, pub}, nil
 }
 
@@ -156,14 +166,17 @@ func (a *Authenticator) Find(rpID string, allow [][]byte) ([]Account, error) {
 	if rpID == "" {
 		return nil, fmt.Errorf("%w: RP ID is required", ErrInvalidRequest)
 	}
+
 	found, err := a.find(rpID, sha256.Sum256([]byte(rpID)), allow)
 	if err != nil {
 		return nil, err
 	}
+
 	out := make([]Account, len(found))
 	for i, c := range found {
 		out[i] = Account{c.id, accountName(c.userName, c.displayName), c.userName, c.displayName, c.rpName}
 	}
+
 	return out, nil
 }
 
@@ -180,23 +193,28 @@ func (a *Authenticator) GetAssertion(req GetAssertionRequest, pin string) (*GetA
 	if req.RPID == "" || len(req.CredentialID) == 0 {
 		return nil, fmt.Errorf("%w: RP ID and credential ID are required", ErrInvalidRequest)
 	}
+
 	if pin == "" {
 		return nil, ErrNotVerified
 	}
+
 	rpIDHash := sha256.Sum256([]byte(req.RPID))
 	found, err := a.find(req.RPID, rpIDHash, [][]byte{req.CredentialID})
 	if err != nil {
 		return nil, err
 	}
+
 	if len(found) == 0 {
 		return nil, ErrNoCredentials
 	}
+
 	choice := found[0]
 
 	counter, err := a.store.NextCounter(choice.id)
 	if err != nil {
 		return nil, err
 	}
+
 	// The flags claim verification, and the signature over them can only exist
 	// if the TPM accepted the PIN.
 	authData := encodeAuthData(rpIDHash, flagUP|flagUV, counter, nil)
@@ -206,6 +224,7 @@ func (a *Authenticator) GetAssertion(req GetAssertionRequest, pin string) (*GetA
 	if err != nil {
 		return nil, err
 	}
+
 	return &GetAssertionResponse{choice.id, authData, signature, choice.userID}, nil
 }
 
@@ -225,25 +244,30 @@ func (a *Authenticator) find(rpID string, rpIDHash [32]byte, ids [][]byte) ([]ca
 	if err := a.keys.CheckLock(); err != nil {
 		return nil, err
 	}
+
 	stored, err := a.store.List(rpID)
 	if err != nil {
 		return nil, err
 	}
+
 	var out []candidate
 	for _, c := range stored {
 		listed := func(id []byte) bool { return bytes.Equal(id, c.ID) }
 		if len(ids) > 0 && !slices.ContainsFunc(ids, listed) {
 			continue
 		}
+
 		if a.keys.Owns(c.Key, rpIDHash) {
 			out = append(out, candidate{c.ID, c.Key, c.UserID, c.UserName, c.DisplayName, c.RPName})
 		}
 	}
+
 	for _, id := range ids {
 		if key, ok := decodeWrappedID(id); ok && a.keys.Owns(key, rpIDHash) {
 			out = append(out, candidate{id: id, key: key})
 		}
 	}
+
 	return out, nil
 }
 
@@ -251,5 +275,6 @@ func accountName(userName, displayName string) string {
 	if userName != "" {
 		return userName
 	}
+
 	return displayName
 }

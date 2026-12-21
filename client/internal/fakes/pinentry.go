@@ -17,6 +17,7 @@ func Pinentry(t testing.TB, dir string, answers ...string) (program, log string)
 	if err := os.WriteFile(filepath.Join(dir, "answers"), []byte(strings.Join(answers, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+
 	script := `#!/bin/sh
 cd "` + dir + `" || exit 1
 echo "OK hello"
@@ -42,5 +43,6 @@ done
 	if err := os.WriteFile(program, []byte(script), 0o700); err != nil { //nolint:gosec // has to be executable
 		t.Fatal(err)
 	}
+
 	return program, log
 }

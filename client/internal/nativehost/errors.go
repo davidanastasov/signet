@@ -39,19 +39,23 @@ func toError(err error) *Error {
 		errors.Is(err, context.Canceled):
 		return &Error{Name: "NotAllowedError", Message: generic, Fallback: true}
 	}
+
 	var de dbus.Error
 	if !errors.As(err, &de) {
 		return &Error{Name: "NotAllowedError", Message: generic}
 	}
+
 	name, ours := strings.CutPrefix(de.Name, dbusapi.ErrorPrefix)
 	if !ours { // not running, or not installed
 		return &Error{Name: "NotAllowedError", Message: generic, Fallback: true}
 	}
+
 	switch name {
 	case "CredentialExcluded":
 		return &Error{Name: "InvalidStateError", Message: "A passkey for this account already exists on this device."}
 	case "NoCredentials", "NotSupported", "PinNotSet", "Blocked", "PinBlocked", "LockInvalid":
 		return &Error{Name: "NotAllowedError", Message: generic, Fallback: true}
 	}
+
 	return &Error{Name: "NotAllowedError", Message: generic}
 }

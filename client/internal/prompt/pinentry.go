@@ -29,23 +29,28 @@ func FindPinentry() (Pinentry, error) {
 	if p := testPinentry(); p != "" {
 		return Pinentry{p}, nil
 	}
+
 	names := []string{"pinentry-gnome3", "pinentry-qt", "pinentry-gtk", "pinentry-gtk-2", "pinentry"}
 	if strings.Contains(os.Getenv("XDG_CURRENT_DESKTOP"), "KDE") {
 		names = append([]string{"pinentry-qt"}, names...)
 	}
+
 	problems := []error{errors.New("no working pinentry program found")}
 	for _, name := range names {
 		path, err := exec.LookPath(name)
 		if err != nil {
 			continue
 		}
+
 		p := Pinentry{path}
 		if err := p.greet(); err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", name, err))
 			continue
 		}
+
 		return p, nil
 	}
+
 	return Pinentry{}, errors.Join(problems...)
 }
 
@@ -53,6 +58,7 @@ func FindPinentry() (Pinentry, error) {
 func (p Pinentry) greet() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+
 	return p.run(ctx, Dialog{}, "NOP", func(string) {})
 }
 
@@ -67,6 +73,7 @@ type Dialog struct {
 func (p Pinentry) AskPIN(ctx context.Context, d Dialog) (string, error) {
 	var pin string
 	err := p.run(ctx, d, "GETPIN", func(data string) { pin = data })
+
 	return pin, err
 }
 
@@ -79,15 +86,18 @@ func (p Pinentry) run(ctx context.Context, d Dialog, command string, data func(s
 	if err != nil {
 		return err
 	}
+
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
 	}
+
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start pinentry: %w", err)
 	}
+
 	defer func() {
 		_ = stdin.Close()
 		_ = cmd.Wait()
@@ -118,18 +128,21 @@ func (p Pinentry) run(ctx context.Context, d Dialog, command string, data func(s
 				data(assuanDecode(rest))
 			}
 		}
+
 		return errors.Join(errStopped, out.Err())
 	}
 	send := func(line string) error {
 		if _, err := fmt.Fprintln(stdin, line); err != nil {
 			return err
 		}
+
 		return reply()
 	}
 
 	if err := reply(); err != nil { // greeting
 		return err
 	}
+
 	setup := []struct{ name, value string }{
 		{"SETTITLE", "Signet"},
 		{"SETDESC", d.Description},
@@ -141,17 +154,22 @@ func (p Pinentry) run(ctx context.Context, d Dialog, command string, data func(s
 		if s.value == "" {
 			continue
 		}
+
 		if err := send(s.name + " " + assuanEncode(s.value)); err != nil {
 			return fmt.Errorf("pinentry %s: %w", s.name, err)
 		}
 	}
+
 	if tty := os.Getenv("GPG_TTY"); tty != "" {
 		_ = send("OPTION ttyname=" + assuanEncode(tty))
 	}
+
 	if err := send(command); err != nil {
 		return err
 	}
+
 	_, _ = fmt.Fprintln(stdin, "BYE")
+
 	return nil
 }
 
@@ -160,10 +178,12 @@ func assuanError(rest string) error {
 	if _, err := fmt.Sscan(rest, &code); err != nil {
 		return fmt.Errorf("pinentry: %s", rest)
 	}
+
 	switch code & 0xffff { // the low half is the code, the high half its source
 	case 99: // GPG_ERR_CANCELED
 		return ErrCancelled
 	}
+
 	return fmt.Errorf("pinentry: %s", rest)
 }
 
@@ -179,11 +199,14 @@ func assuanDecode(s string) string {
 			if _, err := fmt.Sscanf(s[i+1:i+3], "%02x", &c); err == nil {
 				b.WriteByte(c)
 				i += 2
+
 				continue
 			}
 		}
+
 		b.WriteByte(s[i])
 	}
+
 	return b.String()
 }
 
@@ -194,11 +217,13 @@ func Clean(s string) string {
 		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return -1
 		}
+
 		return r
 	}, s)
 	const limit = 64
 	if r := []rune(s); len(r) > limit {
 		s = string(r[:limit]) + "…"
 	}
+
 	return s
 }

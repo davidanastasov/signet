@@ -26,6 +26,7 @@ func (c *Client) Call(ctx context.Context, method string, out any, args ...any) 
 	if out == nil {
 		return call.Err
 	}
+
 	return call.Store(out)
 }
 
@@ -39,6 +40,7 @@ func (c *Client) CallWithPINs(ctx context.Context, method string, out any, args 
 		defer func(f *os.File) { _ = f.Close() }(f)
 		args = append(args, FD(f))
 	}
+
 	return c.Call(ctx, method, out, args...)
 }
 
@@ -49,18 +51,21 @@ func ErrorName(err error) string {
 	if !errors.As(err, &de) {
 		return ""
 	}
+
 	name, _ := strings.CutPrefix(de.Name, ErrorPrefix)
 	if name == de.Name {
 		return ""
 	}
+
 	return name
 }
 
 // Info is the PIN state of the caller.
 type Info struct {
-	PINSet, Blocked bool
-	TriesLeft       uint32
-	Algorithms      []int64 // COSE algorithm IDs the service can make keys for
+	PINSet     bool
+	Blocked    bool
+	TriesLeft  uint32
+	Algorithms []int64 // COSE algorithm IDs the service can make keys for
 	// LockValid is false when the PIN lock can never be used again: only an
 	// administrator's reset helps. True when an older service does not say.
 	LockValid bool
@@ -91,7 +96,8 @@ type Account struct {
 }
 
 type MakeCredentialRequest struct {
-	RPID, RPName   string
+	RPID           string
+	RPName         string
 	ClientDataHash []byte
 	UserID         []byte
 	UserName       string
@@ -101,16 +107,24 @@ type MakeCredentialRequest struct {
 	ExcludeList    [][]byte
 }
 
-type Registration struct{ CredentialID, AuthData, AttestationObject, PublicKey []byte }
+type Registration struct {
+	CredentialID      []byte
+	AuthData          []byte
+	AttestationObject []byte
+	PublicKey         []byte
+}
 
 type GetAssertionRequest struct {
-	RPID                         string
-	ClientDataHash, CredentialID []byte
+	RPID           string
+	ClientDataHash []byte
+	CredentialID   []byte
 }
 
 type Assertion struct {
-	CredentialID, AuthData, Signature []byte
-	UserHandle                        []byte // nil when the service sends none
+	CredentialID []byte
+	AuthData     []byte
+	Signature    []byte
+	UserHandle   []byte // nil when the service sends none
 }
 
 type Credential struct {
@@ -140,10 +154,12 @@ func get[T any](a *answer, key string, required bool) (v T) {
 	if !ok && !required {
 		return v
 	}
+
 	v, ok = val.Value().(T)
 	if !ok && a.err == nil {
 		a.err = fmt.Errorf("service answer lacks %s", key)
 	}
+
 	return v
 }
 
@@ -153,11 +169,13 @@ func (c *Client) Info(ctx context.Context) (Info, error) {
 	if err := c.Call(ctx, "GetInfo", &m); err != nil {
 		return Info{}, err
 	}
+
 	a := &answer{in: m}
 	lockValid := true
 	if _, ok := m["lockValid"]; ok {
 		lockValid = get[bool](a, "lockValid", true)
 	}
+
 	return Info{
 		get[bool](a, "pinSet", true), get[bool](a, "blocked", true), get[uint32](a, "triesLeft", true),
 		get[[]int64](a, "algorithms", true), lockValid,
@@ -170,7 +188,9 @@ func (c *Client) TPMConfig(ctx context.Context) (TPMConfig, error) {
 	if err := c.Call(ctx, "GetTPMConfig", &m); err != nil {
 		return TPMConfig{}, err
 	}
+
 	a := &answer{in: m}
+
 	return TPMConfig{
 		Manufacturer:    get[string](a, "manufacturer", true),
 		FirmwareVersion: get[uint64](a, "firmwareVersion", true),
@@ -191,17 +211,22 @@ func (c *Client) Find(ctx context.Context, rpID string, allow [][]byte) ([]Accou
 	if allow == nil {
 		allow = [][]byte{}
 	}
+
 	var list []map[string]dbus.Variant
 	if err := c.Call(ctx, "FindCredentials", &list, rpID, allow); err != nil {
 		return nil, err
 	}
+
 	out := make([]Account, len(list))
 	a := &answer{}
 	for i, m := range list {
 		a.in = m
-		out[i] = Account{get[[]byte](a, "credentialId", true), get[string](a, "account", true),
-			get[string](a, "userName", false), get[string](a, "userDisplayName", false), get[string](a, "rpName", false)}
+		out[i] = Account{
+			get[[]byte](a, "credentialId", true), get[string](a, "account", true),
+			get[string](a, "userName", false), get[string](a, "userDisplayName", false), get[string](a, "rpName", false),
+		}
 	}
+
 	return out, a.err
 }
 
@@ -210,6 +235,7 @@ func (c *Client) MakeCredential(ctx context.Context, r MakeCredentialRequest, pi
 	if r.ExcludeList == nil {
 		r.ExcludeList = [][]byte{}
 	}
+
 	req := map[string]any{
 		"rpId": r.RPID, "rpName": r.RPName, "clientDataHash": r.ClientDataHash, "userId": r.UserID,
 		"userName": r.UserName, "userDisplayName": r.DisplayName, "residentKey": r.ResidentKey,
@@ -219,9 +245,13 @@ func (c *Client) MakeCredential(ctx context.Context, r MakeCredentialRequest, pi
 	if err := c.CallWithPINs(ctx, "MakeCredential", &m, []any{req}, pin); err != nil {
 		return nil, c.wrongPIN(ctx, err)
 	}
+
 	a := &answer{in: m}
-	return &Registration{get[[]byte](a, "credentialId", true), get[[]byte](a, "authData", true),
-		get[[]byte](a, "attestationObject", true), get[[]byte](a, "publicKey", true)}, a.err
+
+	return &Registration{
+		get[[]byte](a, "credentialId", true), get[[]byte](a, "authData", true),
+		get[[]byte](a, "attestationObject", true), get[[]byte](a, "publicKey", true),
+	}, a.err
 }
 
 // GetAssertion signs. A refused PIN returns WrongPIN.
@@ -231,9 +261,13 @@ func (c *Client) GetAssertion(ctx context.Context, r GetAssertionRequest, pin st
 	if err := c.CallWithPINs(ctx, "GetAssertion", &m, []any{req}, pin); err != nil {
 		return nil, c.wrongPIN(ctx, err)
 	}
+
 	a := &answer{in: m}
-	return &Assertion{get[[]byte](a, "credentialId", true), get[[]byte](a, "authData", true),
-		get[[]byte](a, "signature", true), get[[]byte](a, "userHandle", false)}, a.err
+
+	return &Assertion{
+		get[[]byte](a, "credentialId", true), get[[]byte](a, "authData", true),
+		get[[]byte](a, "signature", true), get[[]byte](a, "userHandle", false),
+	}, a.err
 }
 
 // wrongPIN turns the service's answer to a wrong PIN into WrongPIN, with the
@@ -242,10 +276,12 @@ func (c *Client) wrongPIN(ctx context.Context, err error) error {
 	if ErrorName(err) != "PinInvalid" {
 		return err
 	}
+
 	info, ierr := c.Info(ctx)
 	if ierr != nil {
 		return WrongPIN{Left: -1}
 	}
+
 	return WrongPIN{Left: int(info.TriesLeft)}
 }
 
@@ -265,14 +301,18 @@ func (c *Client) List(ctx context.Context) ([]Credential, error) {
 	if err := c.Call(ctx, "ListCredentials", &list); err != nil {
 		return nil, err
 	}
+
 	out := make([]Credential, len(list))
 	a := &answer{}
 	for i, m := range list {
 		a.in = m
-		out[i] = Credential{get[[]byte](a, "credentialId", true), get[string](a, "rpId", true),
+		out[i] = Credential{
+			get[[]byte](a, "credentialId", true), get[string](a, "rpId", true),
 			get[string](a, "userName", true), get[string](a, "userDisplayName", true),
-			time.Unix(get[int64](a, "created", true), 0)}
+			time.Unix(get[int64](a, "created", true), 0),
+		}
 	}
+
 	return out, a.err
 }
 

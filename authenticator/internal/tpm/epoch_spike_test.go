@@ -62,9 +62,11 @@ type files struct {
 
 // user is one user's setup: names fixed for life, and the current files.
 type user struct {
-	epochName         tpm2.TPM2BName
-	pinPub, convPub   tpm2.TPM2BPublic
-	pinName, convName tpm2.TPM2BName
+	epochName tpm2.TPM2BName
+	pinPub    tpm2.TPM2BPublic
+	convPub   tpm2.TPM2BPublic
+	pinName   tpm2.TPM2BName
+	convName  tpm2.TPM2BName
 	files
 }
 
@@ -85,6 +87,7 @@ func newLab(t *testing.T) *lab {
 	sw.SetMaxTries(t, 32) // swtpm allows 3; some tests spend wrong PINs on purpose
 	l := &lab{t: t, sw: sw}
 	l.connect()
+
 	return l
 }
 
@@ -93,6 +96,7 @@ func (l *lab) connect() {
 	if err != nil {
 		l.t.Fatal(err)
 	}
+
 	l.conn = conn
 	l.t.Cleanup(func() { _ = conn.Close() })
 }
@@ -110,6 +114,7 @@ func must[T any](v T, err error) func(*testing.T) T {
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		return v
 	}
 }
@@ -120,6 +125,7 @@ func randAuth() []byte {
 	for i := range b {
 		b[i] |= 1 // go-tpm cuts auth values at a zero byte (see checkAuth)
 	}
+
 	return b
 }
 
@@ -135,6 +141,7 @@ func digest(t *testing.T, cmds ...tpm2.PolicyCommand) []byte {
 			t.Fatal(err)
 		}
 	}
+
 	return calc.Hash().Digest
 }
 
@@ -143,6 +150,7 @@ func orOf(branches [][]byte) tpm2.PolicyOr {
 	for i, b := range branches {
 		list[i] = tpm2.TPM2BDigest{Buffer: b}
 	}
+
 	return tpm2.PolicyOr{PHashList: tpm2.TPMLDigest{Digests: list}}
 }
 
@@ -206,6 +214,7 @@ func parentTemplate(policy []byte) tpm2.TPMTPublic {
 	p.ObjectAttributes.UserWithAuth = false
 	p.ObjectAttributes.AdminWithPolicy = true
 	p.AuthPolicy = tpm2.TPM2BDigest{Buffer: policy}
+
 	return p
 }
 
@@ -233,6 +242,7 @@ func (l *lab) primary(hierarchy tpm2.TPMHandle) obj {
 		PrimaryHandle: tpm2.AuthHandle{Handle: hierarchy, Auth: tpm2.PasswordAuth(nil)},
 		InPublic:      tpm2.New2B(tpm2.ECCSRKTemplate),
 	}.Execute(l.conn))(l.t)
+
 	return obj{rsp.ObjectHandle, rsp.Name}
 }
 
@@ -241,6 +251,7 @@ func (l *lab) create(parent obj, auth tpm2.Session, tmpl tpm2.TPMTPublic, userAu
 	if data != nil {
 		sens.Data = tpm2.NewTPMUSensitiveCreate(&tpm2.TPM2BSensitiveData{Buffer: data})
 	}
+
 	rsp, err := tpm2.Create{
 		ParentHandle: tpm2.AuthHandle{Handle: parent.h, Name: parent.name, Auth: auth},
 		InSensitive:  tpm2.TPM2BSensitiveCreate{Sensitive: sens},
@@ -249,6 +260,7 @@ func (l *lab) create(parent obj, auth tpm2.Session, tmpl tpm2.TPMTPublic, userAu
 	if err != nil {
 		return blob{}, err
 	}
+
 	return blob{rsp.OutPublic, rsp.OutPrivate}, nil
 }
 
@@ -261,6 +273,7 @@ func (l *lab) load(parent obj, auth tpm2.Session, b blob) (obj, error) {
 	if err != nil {
 		return obj{}, err
 	}
+
 	return obj{rsp.ObjectHandle, rsp.Name}, nil
 }
 
@@ -273,16 +286,19 @@ func (l *lab) policy(auth []byte, steps ...step) (tpm2.Session, func(), error) {
 	if auth != nil {
 		opts = append(opts, tpm2.Auth(auth))
 	}
+
 	s, done, err := tpm2.PolicySession(l.conn, tpm2.TPMAlgSHA256, 16, opts...)
 	if err != nil {
 		return nil, nil, err
 	}
+
 	for _, st := range steps {
 		if err := st(s); err != nil {
 			_ = done()
 			return nil, nil, err
 		}
 	}
+
 	return s, func() { _ = done() }, nil
 }
 
@@ -306,6 +322,7 @@ func (l *lab) secret(o obj, auth, ref []byte) step {
 		if err != nil {
 			return err
 		}
+
 		defer func() { _ = done() }()
 		_, err = tpm2.PolicySecret{
 			AuthHandle:    tpm2.AuthHandle{Handle: o.h, Name: o.name, Auth: hs},
@@ -313,6 +330,7 @@ func (l *lab) secret(o obj, auth, ref []byte) step {
 			NonceTPM:      s.NonceTPM(),
 			PolicyRef:     tpm2.TPM2BNonce{Buffer: ref},
 		}.Execute(l.conn)
+
 		return err
 	}
 }
@@ -322,6 +340,7 @@ func (l *lab) or(branches [][]byte) step {
 		cmd := orOf(branches)
 		cmd.PolicySession = s.Handle()
 		_, err := cmd.Execute(l.conn)
+
 		return err
 	}
 }
@@ -332,6 +351,7 @@ func (l *lab) nv(epochName tpm2.TPM2BName, k uint64) step {
 		cmd.AuthHandle = tpm2.AuthHandle{Handle: epochHandle, Name: epochName, Auth: tpm2.PasswordAuth(nil)}
 		cmd.PolicySession = s.Handle()
 		_, err := cmd.Execute(l.conn)
+
 		return err
 	}
 }
@@ -343,6 +363,7 @@ func (l *lab) inEpoch(parent obj, u *user, k uint64, b blob) (obj, error) {
 		return obj{}, err
 	}
 	defer done()
+
 	return l.load(parent, s, b)
 }
 
@@ -350,6 +371,7 @@ func (l *lab) inEpoch(parent obj, u *user, k uint64, b blob) (obj, error) {
 func (l *lab) parent(f files) (obj, error) {
 	srk := l.primary(tpm2.TPMRHOwner)
 	defer l.flush(srk)
+
 	return l.load(srk, tpm2.PasswordAuth(nil), f.parent)
 }
 
@@ -377,6 +399,7 @@ func (l *lab) importInEpoch(parent obj, u *user, k uint64, pub tpm2.TPM2BPublic,
 	if err != nil {
 		return tpm2.TPM2BPrivate{}, err
 	}
+
 	return rsp.OutPrivate, nil
 }
 
@@ -385,6 +408,7 @@ func (l *lab) readNV(h tpm2.TPMHandle) (tpm2.TPM2BName, uint64, error) {
 	if err != nil {
 		return tpm2.TPM2BName{}, 0, err
 	}
+
 	rsp, err := tpm2.NVRead{
 		AuthHandle: tpm2.AuthHandle{Handle: h, Name: pub.NVName, Auth: tpm2.PasswordAuth(nil)},
 		NVIndex:    tpm2.NamedHandle{Handle: h, Name: pub.NVName},
@@ -393,6 +417,7 @@ func (l *lab) readNV(h tpm2.TPMHandle) (tpm2.TPM2BName, uint64, error) {
 	if err != nil {
 		return pub.NVName, 0, err
 	}
+
 	return pub.NVName, binary.BigEndian.Uint64(rsp.Data.Buffer), nil
 }
 
@@ -405,6 +430,7 @@ func (l *lab) define(pub tpm2.TPMSNVPublic) error {
 		AuthHandle: tpm2.AuthHandle{Handle: tpm2.TPMRHOwner, Auth: tpm2.PasswordAuth(nil)},
 		PublicInfo: tpm2.New2B(pub),
 	}.Execute(l.conn)
+
 	return err
 }
 
@@ -413,6 +439,7 @@ func (l *lab) undefine(h tpm2.TPMHandle) error {
 		AuthHandle: tpm2.AuthHandle{Handle: tpm2.TPMRHOwner, Auth: tpm2.PasswordAuth(nil)},
 		NVIndex:    tpm2.NamedHandle{Handle: h, Name: l.nvName(h)},
 	}.Execute(l.conn)
+
 	return err
 }
 
@@ -422,6 +449,7 @@ func (l *lab) increment(h tpm2.TPMHandle, auth tpm2.Session) error {
 		AuthHandle: tpm2.AuthHandle{Handle: h, Name: name, Auth: auth},
 		NVIndex:    tpm2.NamedHandle{Handle: h, Name: name},
 	}.Execute(l.conn)
+
 	return err
 }
 
@@ -431,6 +459,7 @@ func (l *lab) failures() uint32 {
 		Property:      uint32(tpm2.TPMPTLockoutCounter),
 		PropertyCount: 1,
 	}.Execute(l.conn))(l.t)
+
 	return must(rsp.CapabilityData.Data.TPMProperties())(l.t).TPMProperty[0].Value
 }
 
@@ -454,10 +483,12 @@ func (l *lab) setup(pin []byte) *user {
 	if err := l.define(epochPublic(epochPolicy(t, a.name))); err != nil {
 		t.Fatal(err)
 	}
+
 	s, done := must2(l.policy(nil, l.cc(tpm2.TPMCCNVIncrement), l.secret(a, pin, nil)))(t)
 	if err := l.increment(epochHandle, s); err != nil {
 		t.Fatal(err)
 	}
+
 	done()
 	var err error
 	u.epochName, u.epoch, err = l.readNV(epochHandle)
@@ -483,6 +514,7 @@ func (l *lab) setup(pin []byte) *user {
 	u.convPub, u.conv = c.pub, c.priv
 	cpub := must(c.pub.Contents())(t)
 	u.convName = *must(tpm2.ObjectName(cpub))(t)
+
 	return u
 }
 
@@ -492,6 +524,7 @@ func must2[A, B any](a A, b B, err error) func(*testing.T) (A, B) {
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		return a, b
 	}
 }
@@ -502,6 +535,7 @@ func (l *lab) newKey(u *user, site [32]byte) (blob, *ecdsa.PublicKey) {
 	srk := l.primary(tpm2.TPMRHOwner)
 	defer l.flush(srk)
 	k := must(l.create(srk, tpm2.PasswordAuth(nil), keyTemplate(digest(t, orOf(keyBranches(t, u, site)))), nil, nil))(t)
+
 	return k, must(ecdsaPublic(must(k.pub.Contents())(t)))(t)
 }
 
@@ -512,16 +546,19 @@ func (l *lab) sign(u *user, f files, viaConv bool, auth []byte, key blob, site [
 	if viaConv {
 		what, b = "convenience object", blob{u.convPub, f.conv}
 	}
+
 	p, err := l.parent(f)
 	if err != nil {
 		return nil, fmt.Errorf("load parent: %w", err)
 	}
+
 	x, err := l.inEpoch(p, u, f.epoch, b)
 	l.flush(p)
 	if err != nil {
 		return nil, fmt.Errorf("load %s: %w", what, err)
 	}
 	defer l.flush(x)
+
 	return l.signWith(u, x, what, auth, key, site)
 }
 
@@ -547,10 +584,12 @@ func (l *lab) signWith(u *user, x obj, what string, auth []byte, key blob, site 
 	if err != nil {
 		return nil, fmt.Errorf("sign: %w", err)
 	}
+
 	sig, err := rsp.Signature.Signature.ECDSA()
 	if err != nil {
 		return nil, err
 	}
+
 	return asn1.Marshal(struct{ R, S *big.Int }{
 		new(big.Int).SetBytes(sig.SignatureR.Buffer), new(big.Int).SetBytes(sig.SignatureS.Buffer),
 	})
@@ -568,11 +607,13 @@ func (l *lab) rotate(u *user, oldPIN, newPIN []byte) error {
 		l.flush(srk)
 		return err
 	}
+
 	p, err := l.load(srk, tpm2.PasswordAuth(nil), f.parent)
 	if err != nil {
 		l.flush(srk)
 		return err
 	}
+
 	np, err := l.load(srk, tpm2.PasswordAuth(nil), next)
 	l.flush(srk)
 	if err != nil {
@@ -587,12 +628,15 @@ func (l *lab) rotate(u *user, oldPIN, newPIN []byte) error {
 		l.flush(p)
 		return fmt.Errorf("load PIN object: %w", err)
 	}
+
 	s, done, err := l.policy(oldPIN, l.cc(tpm2.TPMCCObjectChangeAuth), l.authValue(), l.or(pinBranches(t)))
 	if err != nil {
 		l.flush(a)
 		l.flush(p)
+
 		return fmt.Errorf("change PIN: %w", err)
 	}
+
 	ch, err := tpm2.ObjectChangeAuth{
 		ObjectHandle: tpm2.AuthHandle{Handle: a.h, Name: a.name, Auth: s},
 		ParentHandle: tpm2.NamedHandle{Handle: p.h, Name: p.name},
@@ -604,12 +648,14 @@ func (l *lab) rotate(u *user, oldPIN, newPIN []byte) error {
 		l.flush(p)
 		return fmt.Errorf("change PIN: %w", err)
 	}
+
 	newPin := ch.OutPrivate
 	a, err = l.inEpoch(p, u, f.epoch, blob{u.pinPub, newPin})
 	l.flush(p)
 	if err != nil {
 		return err
 	}
+
 	sConv, doneConv, err := l.policy(nil, l.cc(tpm2.TPMCCDuplicate), l.secret(a, newPIN, nil), l.or(convBranches(t, u.pinName)))
 	if err != nil {
 		l.flush(a)
@@ -627,6 +673,7 @@ func (l *lab) rotate(u *user, oldPIN, newPIN []byte) error {
 		l.flush(a)
 		return err
 	}
+
 	dupA, err := l.duplicate(a, np, s)
 	done()
 	l.flush(a)
@@ -638,11 +685,13 @@ func (l *lab) rotate(u *user, oldPIN, newPIN []byte) error {
 	if p, err = l.parent(f); err != nil {
 		return err
 	}
+
 	c, err := l.inEpoch(p, u, f.epoch, blob{u.convPub, f.conv})
 	l.flush(p)
 	if err != nil {
 		return err
 	}
+
 	dupC, err := l.duplicate(c, np, sConv)
 	l.flush(c)
 	if err != nil {
@@ -654,15 +703,19 @@ func (l *lab) rotate(u *user, oldPIN, newPIN []byte) error {
 	if err := l.increment(epochHandle, sInc); err != nil {
 		return fmt.Errorf("increment epoch: %w", err)
 	}
+
 	pinPriv, err := l.importInEpoch(np, u, k1, u.pinPub, dupA)
 	if err != nil {
 		return err
 	}
+
 	convPriv, err := l.importInEpoch(np, u, k1, u.convPub, dupC)
 	if err != nil {
 		return err
 	}
+
 	u.files = files{epoch: k1, parent: next, pin: pinPriv, conv: convPriv}
+
 	return nil
 }
 
@@ -696,7 +749,9 @@ func (l *lab) setConv(u *user, pin, value []byte) error {
 	if err != nil {
 		return err
 	}
+
 	u.conv = rsp.OutPrivate
+
 	return nil
 }
 
@@ -711,6 +766,7 @@ func (l *lab) convenienceOff(u *user, pin []byte) error {
 	if err := l.setConv(u, pin, randAuth()); err != nil {
 		return err
 	}
+
 	return l.rotate(u, pin, pin)
 }
 
@@ -721,6 +777,7 @@ func verifies(t *testing.T, pub *ecdsa.PublicKey, sig []byte, err error) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if !ecdsa.VerifyASN1(pub, msg[:], sig) {
 		t.Fatal("signature does not verify")
 	}
@@ -731,15 +788,18 @@ func refused(t *testing.T, what string, err error, want ...tpm2.TPMRC) {
 	if err == nil {
 		t.Fatalf("%s: the TPM allowed it", what)
 	}
+
 	for _, rc := range want {
 		if errors.Is(err, rc) {
 			t.Logf("%s: refused: %v", what, err)
 			return
 		}
 	}
+
 	if len(want) > 0 {
 		t.Fatalf("%s: refused, but not with %v: %v", what, want, err)
 	}
+
 	t.Logf("%s: refused: %v", what, err)
 }
 
@@ -758,25 +818,31 @@ func TestEpochCounterNeverGoesBack(t *testing.T) {
 	if err := l.define(pub); err != nil {
 		t.Fatal(err)
 	}
+
 	for range 5 {
 		if err := l.increment(counterHandle, tpm2.PasswordAuth(nil)); err != nil {
 			t.Fatal(err)
 		}
 	}
+
 	_, before := must2(l.readNV(counterHandle))(t)
 	if err := l.undefine(counterHandle); err != nil {
 		t.Fatal(err)
 	}
+
 	l.reboot()
 	if err := l.define(pub); err != nil {
 		t.Fatal(err)
 	}
+
 	if _, _, err := l.readNV(counterHandle); err == nil {
 		t.Fatal("a new counter can be read before its first increment")
 	}
+
 	if err := l.increment(counterHandle, tpm2.PasswordAuth(nil)); err != nil {
 		t.Fatal(err)
 	}
+
 	_, after := must2(l.readNV(counterHandle))(t)
 	t.Logf("before delete: %d, after define again and one increment: %d", before, after)
 	if after <= before {
@@ -792,6 +858,7 @@ func TestEpochSignWithPIN(t *testing.T) {
 		sig, err := l.sign(u, u.files, false, pin1, key, siteA)
 		verifies(t, pub, sig, err)
 	}
+
 	l.reboot()
 	sig, err := l.sign(u, u.files, false, pin1, key, siteA)
 	verifies(t, pub, sig, err)
@@ -822,6 +889,7 @@ func TestEpochRollbackRefused(t *testing.T) {
 	if err := l.rotate(u, pin1, pin2); err != nil {
 		t.Fatal(err)
 	}
+
 	t.Logf("epoch %d -> %d", old.epoch, u.epoch)
 	sig, err := l.sign(u, u.files, false, pin2, key, siteA)
 	verifies(t, pub, sig, err) // same key, new PIN
@@ -846,6 +914,7 @@ func TestEpochConvenience(t *testing.T) {
 		_, err := l.sign(u, u.files, true, randAuth(), key, siteA)
 		refused(t, "guess at the convenience object", err, tpm2.TPMRCBadAuth)
 	}
+
 	if l.failures() != before {
 		t.Fatalf("guesses at C were counted: %d, was %d", l.failures(), before)
 	}
@@ -862,6 +931,7 @@ func TestEpochConvenience(t *testing.T) {
 	if err := l.convenienceOff(u, pin1); err != nil {
 		t.Fatal(err)
 	}
+
 	_, err = l.sign(u, u.files, true, secret, key, siteA)
 	refused(t, "old convenience value, current files", err, tpm2.TPMRCBadAuth)
 	_, err = l.sign(u, whileOn, true, secret, key, siteA)
@@ -897,6 +967,7 @@ func TestEpochNothingWithoutPIN(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	_, err = l.duplicate(a, own, s)
 	done()
 	counted("move the PIN object to root's own parent", err)
@@ -908,6 +979,7 @@ func TestEpochNothingWithoutPIN(t *testing.T) {
 	if got := l.failures(); got != before+4 {
 		t.Fatalf("%d failures counted, want 4", got-before)
 	}
+
 	sig, err := l.sign(u, u.files, false, pin1, key, siteA)
 	verifies(t, pub, sig, err) // the failed attempts changed nothing
 }
@@ -925,9 +997,11 @@ func TestEpochRecreateOnlyDestroys(t *testing.T) {
 	if err := l.undefine(epochHandle); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := l.define(epochPublic(epochPolicy(t, u.pinName))); err != nil {
 		t.Fatal(err)
 	}
+
 	_, err := l.sign(u, u.files, false, pin1, key, siteA)
 	refused(t, "sign after E is defined again", err)
 
@@ -936,19 +1010,23 @@ func TestEpochRecreateOnlyDestroys(t *testing.T) {
 	if err := l.undefine(epochHandle); err != nil {
 		t.Fatal(err)
 	}
+
 	mine := epochPublic(nil)
 	mine.Attributes.PolicyWrite, mine.Attributes.AuthWrite = false, true
 	if err := l.define(mine); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := l.increment(epochHandle, tpm2.PasswordAuth(nil)); err != nil {
 		t.Fatal(err)
 	}
+
 	_, v := must2(l.readNV(epochHandle))(t)
 	t.Logf("epoch was %d; root's own counter starts at %d", k, v)
 	if v <= k {
 		t.Fatalf("root's counter reached the old epoch: %d <= %d", v, k)
 	}
+
 	_, err = l.sign(u, u.files, false, pin1, key, siteA)
 	refused(t, "sign with root's own counter", err)
 }
@@ -972,11 +1050,13 @@ func TestEpochLiveRootKeepsOldObjectUntilReboot(t *testing.T) {
 	if err := l.rotate(u, pin1, pin2); err != nil {
 		t.Fatal(err)
 	}
+
 	back := func() (obj, error) {
 		rsp, err := tpm2.ContextLoad{Context: saved}.Execute(l.conn)
 		if err != nil {
 			return obj{}, err
 		}
+
 		return obj{rsp.LoadedHandle, a.name}, nil
 	}
 	old := must(back())(t)
@@ -1002,6 +1082,7 @@ func TestEpochNewLockDoesNotOpenOldPasskeys(t *testing.T) {
 	if err := l.undefine(epochHandle); err != nil {
 		t.Fatal(err)
 	}
+
 	root := l.setup(badPIN)
 	_, err := l.sign(root, root.files, false, badPIN, key, siteA)
 	refused(t, "old passkey, root's new lock, proof for the new A", err, tpm2.TPMRCPolicyFail)
@@ -1029,6 +1110,7 @@ func TestEpochPINObjectNameCannotBeRepeated(t *testing.T) {
 		b := must(l.create(srk, tpm2.PasswordAuth(nil), tmpl, pin1, data))(t)
 		names[string(must(tpm2.ObjectName(must(b.pub.Contents())(t)))(t).Buffer)] = true
 	}
+
 	if len(names) != 2 {
 		t.Fatal("the same inputs made the same name twice")
 	}

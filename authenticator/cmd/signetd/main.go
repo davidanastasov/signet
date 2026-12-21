@@ -35,34 +35,41 @@ func run(idle time.Duration) error {
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 		return fmt.Errorf("protect process memory: %w", err)
 	}
+
 	dev, err := tpm.New(os.Getenv("TPM_PATH"))
 	if err != nil {
 		return err
 	}
+
 	root, err := store.Root()
 	if err != nil {
 		return err
 	}
+
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return err
 	}
+
 	// The system bus, or the one DBUS_SYSTEM_BUS_ADDRESS names (tests).
 	conn, err := dbus.ConnectSystemBus()
 	if err != nil {
 		return err
 	}
+
 	defer func() { _ = conn.Close() }()
 
 	svc := service.New(dev, root)
 	if err := svc.Serve(conn); err != nil {
 		return err
 	}
+
 	slog.Info("ready", "name", dbusapi.Name, "state", root, "tpm", dev.Path(), "idle", idle)
 
 	done := make(chan struct{})
 	if idle > 0 {
 		go func() { svc.WaitIdle(conn, idle); close(done) }()
 	}
+
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	select {
@@ -72,5 +79,6 @@ func run(idle time.Duration) error {
 	case <-conn.Context().Done():
 		return fmt.Errorf("lost the bus connection")
 	}
+
 	return nil
 }

@@ -39,6 +39,7 @@ func (h *Host) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// The only later messages are answers to a question of ours; this ends when the extension hangs up.
@@ -50,6 +51,7 @@ func (h *Host) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			if err != nil {
 				return
 			}
+
 			select {
 			case replies <- m:
 			default:
@@ -60,18 +62,22 @@ func (h *Host) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		if err := writeMessage(out, Question{Choose: &q}); err != nil {
 			return 0, err
 		}
+
 		select {
 		case m := <-replies:
 			var a Answer
 			if err := json.Unmarshal(m, &a); err != nil {
 				return 0, fmt.Errorf("%w: %w", errType, err)
 			}
+
 			if a.Choice == nil {
 				return 0, prompt.ErrCancelled
 			}
+
 			if *a.Choice < 0 || *a.Choice >= len(q.Accounts) {
 				return 0, fmt.Errorf("%w: no account %d", errType, *a.Choice)
 			}
+
 			return *a.Choice, nil
 		case <-ctx.Done():
 			return 0, ctx.Err()
@@ -85,6 +91,7 @@ func (h *Host) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	} else if rsp.Result, err = h.handle(ctx, req, choose); err != nil {
 		rsp.Error = toError(err)
 	}
+
 	return writeMessage(out, rsp)
 }
 
@@ -99,6 +106,7 @@ func (h *Host) handle(ctx context.Context, req Request, choose chooser) (any, er
 	case "get":
 		return h.get(ctx, req, choose)
 	}
+
 	return nil, fmt.Errorf("%w: unknown command", errType)
 }
 
@@ -107,11 +115,13 @@ func (h *Host) info(ctx context.Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	defer func() { _ = c.Close() }()
 	info, err := c.Info(ctx)
 	if err != nil {
 		return nil, err
 	}
+
 	return map[string]any{"pinSet": info.PINSet}, nil
 }
 
@@ -120,22 +130,27 @@ func (h *Host) create(ctx context.Context, req Request) (any, error) {
 	if err := json.Unmarshal(req.Options, &opt); err != nil {
 		return nil, fmt.Errorf("%w: %w", errType, err)
 	}
+
 	if len(opt.Challenge) == 0 || len(opt.User.ID) == 0 || len(opt.User.ID) > 64 {
 		return nil, fmt.Errorf("%w: challenge or user ID", errType)
 	}
+
 	rpID, err := checkRPID(req.Origin, opt.RP.ID)
 	if err != nil {
 		return nil, err
 	}
+
 	var algs []int64
 	for _, p := range opt.Params {
 		if p.Type == "public-key" {
 			algs = append(algs, p.Alg)
 		}
 	}
+
 	if len(opt.Params) == 0 {
 		algs = []int64{-7, -257} // the default in WebAuthn
 	}
+
 	resident := opt.Selection.RequireRK || opt.Selection.Resident == "required" || opt.Selection.Resident == "preferred"
 	clientData := encodeClientData("webauthn.create", opt.Challenge, req.Origin)
 	hash := sha256.Sum256(clientData)
@@ -144,25 +159,31 @@ func (h *Host) create(ctx context.Context, req Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	defer func() { _ = c.Close() }()
 	info, err := c.Info(ctx)
 	if err != nil {
 		return nil, err
 	}
+
 	if !info.PINSet {
 		return nil, errNoPIN
 	}
+
 	if info.Blocked {
 		return nil, errBlocked
 	}
+
 	// Before any dialog: the user should not type a PIN for a key we cannot make.
 	if !slices.ContainsFunc(algs, func(a int64) bool { return slices.Contains(info.Algorithms, a) }) {
 		return nil, errAlgorithm
 	}
+
 	dialogs, err := h.dialogs()
 	if err != nil {
 		return nil, err
 	}
+
 	request := dbusapi.MakeCredentialRequest{
 		RPID: rpID, RPName: opt.RP.Name, ClientDataHash: hash[:], UserID: opt.User.ID,
 		UserName: opt.User.Name, DisplayName: opt.User.DisplayName,
@@ -172,6 +193,7 @@ func (h *Host) create(ctx context.Context, req Request) (any, error) {
 	if account == "" {
 		account = opt.User.DisplayName
 	}
+
 	var reg *dbusapi.Registration
 	ceremony := prompt.Ceremony{Register: true, RPID: rpID, Account: account}
 	err = prompt.Verify(ctx, dialogs, ceremony, func(pin string) (err error) {
@@ -181,6 +203,7 @@ func (h *Host) create(ctx context.Context, req Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	cred := credential{
 		ID: reg.CredentialID, RawID: reg.CredentialID, Type: "public-key", Attachment: "platform",
 		Response: registration{
@@ -196,6 +219,7 @@ func (h *Host) create(ctx context.Context, req Request) (any, error) {
 	if opt.Extensions.CredProps {
 		cred.Extensions["credProps"] = map[string]any{"rk": resident}
 	}
+
 	return cred, nil
 }
 
@@ -204,18 +228,22 @@ func (h *Host) get(ctx context.Context, req Request, choose chooser) (any, error
 	if err := json.Unmarshal(req.Options, &opt); err != nil {
 		return nil, fmt.Errorf("%w: %w", errType, err)
 	}
+
 	if len(opt.Challenge) == 0 {
 		return nil, fmt.Errorf("%w: challenge", errType)
 	}
+
 	rpID, err := checkRPID(req.Origin, opt.RPID)
 	if err != nil {
 		return nil, err
 	}
+
 	allow := ids(opt.Allow)
 	if len(opt.Allow) > 0 && len(allow) == 0 {
 		// Only unknown credential types. An empty list would mean "any".
 		return nil, errNoCredentials
 	}
+
 	clientData := encodeClientData("webauthn.get", opt.Challenge, req.Origin)
 	hash := sha256.Sum256(clientData)
 
@@ -223,24 +251,29 @@ func (h *Host) get(ctx context.Context, req Request, choose chooser) (any, error
 	if err != nil {
 		return nil, err
 	}
+
 	defer func() { _ = c.Close() }()
 	found, err := c.Find(ctx, rpID, allow)
 	if err != nil {
 		return nil, err
 	}
+
 	if len(found) == 0 {
 		return nil, errNoCredentials
 	}
+
 	dialogs, err := h.dialogs()
 	if err != nil {
 		return nil, err
 	}
+
 	choice := 0
 	if len(found) > 1 {
 		if choice, err = choose(ctx, chooseRequest(rpID, found)); err != nil {
 			return nil, err
 		}
 	}
+
 	request := dbusapi.GetAssertionRequest{RPID: rpID, ClientDataHash: hash[:], CredentialID: found[choice].CredentialID}
 	var got *dbusapi.Assertion
 	ceremony := prompt.Ceremony{RPID: rpID, Account: found[choice].Name}
@@ -251,11 +284,13 @@ func (h *Host) get(ctx context.Context, req Request, choose chooser) (any, error
 	if err != nil {
 		return nil, err
 	}
+
 	a := assertion{ClientData: clientData, AuthData: got.AuthData, Signature: got.Signature}
 	if got.UserHandle != nil {
 		u := b64(got.UserHandle)
 		a.UserHandle = &u
 	}
+
 	return credential{
 		ID: got.CredentialID, RawID: got.CredentialID, Type: "public-key", Attachment: "platform",
 		Response: a, Extensions: map[string]any{},
@@ -269,11 +304,13 @@ func chooseRequest(rpID string, found []dbusapi.Account) ChooseRequest {
 		if q.RPName == "" {
 			q.RPName = prompt.Clean(f.RPName)
 		}
+
 		q.Accounts[i] = ChooseAccount{UserName: prompt.Clean(f.UserName), DisplayName: prompt.Clean(f.DisplayName)}
 		if f.UserName == "" && f.DisplayName == "" {
 			q.Accounts[i].UserName = prompt.Clean(f.Name) // a service that sends only the account name
 		}
 	}
+
 	return q
 }
 
@@ -284,6 +321,7 @@ func ids(list []descriptor) [][]byte {
 			out = append(out, d.ID)
 		}
 	}
+
 	return out
 }
 
@@ -296,8 +334,10 @@ func encodeClientData(typ string, challenge []byte, origin string) []byte {
 		e := json.NewEncoder(&b)
 		e.SetEscapeHTML(false)
 		_ = e.Encode(s) // strings always encode
+
 		return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
 	}
+
 	return fmt.Appendf(nil, `{"type":%s,"challenge":%s,"origin":%s,"crossOrigin":false}`,
 		quote(typ), quote(base64.RawURLEncoding.EncodeToString(challenge)), quote(origin))
 }
@@ -307,6 +347,7 @@ func (h *Host) client() (*dbusapi.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errUnavailable, err)
 	}
+
 	return dbusapi.NewClient(conn), nil
 }
 
@@ -315,9 +356,11 @@ func (h *Host) dialogs() (prompt.Pinentry, error) {
 	if find == nil {
 		find = prompt.FindPinentry
 	}
+
 	p, err := find()
 	if err != nil {
 		return p, fmt.Errorf("%w: %w", errUnavailable, err)
 	}
+
 	return p, nil
 }

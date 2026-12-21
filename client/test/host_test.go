@@ -29,18 +29,22 @@ func runHost(t *testing.T, d *deployment, pinentry, msg string, choose ...func(q
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 	send := func(msg string) {
-		if err := binary.Write(in, binary.NativeEndian, uint32(len(msg))); err != nil { //nolint:gosec // short
+		if err := binary.Write(in, binary.NativeEndian, uint32(len(msg))); err != nil {
 			t.Fatal(err)
 		}
+
 		if _, err := io.WriteString(in, msg); err != nil {
 			t.Fatal(err)
 		}
@@ -51,17 +55,21 @@ func runHost(t *testing.T, d *deployment, pinentry, msg string, choose ...func(q
 		if err := binary.Read(out, binary.NativeEndian, &size); err != nil {
 			t.Fatal(err)
 		}
+
 		answer := make([]byte, size)
 		if _, err := io.ReadFull(out, answer); err != nil {
 			t.Fatal(err)
 		}
+
 		if !bytes.HasPrefix(answer, []byte(`{"choose":`)) {
 			_ = in.Close()
 			return answer
 		}
+
 		if len(choose) == 0 {
 			t.Fatalf("unexpected question %s", answer)
 		}
+
 		send(choose[0](answer))
 		choose = choose[1:]
 	}
@@ -80,12 +88,15 @@ func registerAccounts(t *testing.T, d *deployment) map[string]*ecdsa.PublicKey {
 		if err := d.call("MakeCredential", &made, []any{req}, pin); err != nil {
 			t.Fatal(err)
 		}
+
 		pub, err := x509.ParsePKIXPublicKey(made["publicKey"].Value().([]byte))
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		keys[a.user] = pub.(*ecdsa.PublicKey)
 	}
+
 	return keys
 }
 
@@ -106,6 +117,7 @@ func TestHostChoosesAccount(t *testing.T) {
 		if string(question) != want {
 			t.Errorf("question %s\nwant     %s", question, want)
 		}
+
 		return `{"choice":1}`
 	})
 
@@ -123,17 +135,20 @@ func TestHostChoosesAccount(t *testing.T) {
 	if err := json.Unmarshal(answer, &rsp); err != nil || rsp.Error != nil {
 		t.Fatalf("host answered %s (%v)", answer, err)
 	}
+
 	decode := func(s string) []byte {
 		b, err := base64.RawURLEncoding.DecodeString(s)
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		return b
 	}
 	r := rsp.Result.Response
 	if got := string(decode(r.UserHandle)); got != "id-bob" {
 		t.Fatalf("signed in as %q, want id-bob", got)
 	}
+
 	clientHash := sha256.Sum256(decode(r.ClientData))
 	digest := sha256.Sum256(append(decode(r.AuthData), clientHash[:]...))
 	if !ecdsa.VerifyASN1(keys["bob"], digest[:], decode(r.Signature)) {
@@ -144,9 +159,11 @@ func TestHostChoosesAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if want := "Sign in to example.com%0AAccount: bob\n"; !bytes.Contains(dialogs, []byte(want)) {
 		t.Errorf("no dialog with %q:\n%s", want, dialogs)
 	}
+
 	if bytes.Contains(dialogs, []byte("CONFIRM")) {
 		t.Errorf("pinentry was asked to choose:\n%s", dialogs)
 	}
@@ -166,6 +183,7 @@ func TestHostChooserRefused(t *testing.T) {
 		if err := json.Unmarshal(answer, &rsp); err != nil || rsp.Error == nil || rsp.Error.Name != wantName {
 			t.Errorf("%s: host answered %s (%v), want %s", reply, answer, err, wantName)
 		}
+
 		if dialogs, _ := os.ReadFile(log); bytes.Contains(dialogs, []byte("GETPIN")) {
 			t.Errorf("%s: a PIN dialog was shown:\n%s", reply, dialogs)
 		}
@@ -190,6 +208,7 @@ func TestHostSkipsUnsupportedAlgorithm(t *testing.T) {
 		rsp.Error.Name != "NotAllowedError" || !rsp.Error.Fallback {
 		t.Fatalf("host answered %s (%v), want a fallback", answer, err)
 	}
+
 	if dialogs, _ := os.ReadFile(log); bytes.Contains(dialogs, []byte("GETPIN")) || bytes.Contains(dialogs, []byte("CONFIRM")) {
 		t.Errorf("a dialog was shown:\n%s", dialogs)
 	}
@@ -214,6 +233,7 @@ func TestHostInvalidLock(t *testing.T) {
 		rsp.Error.Name != "NotAllowedError" || !rsp.Error.Fallback {
 		t.Fatalf("host answered %s (%v), want a plain fallback", answer, err)
 	}
+
 	if dialogs, _ := os.ReadFile(log); bytes.Contains(dialogs, []byte("GETPIN")) {
 		t.Errorf("a PIN dialog was shown:\n%s", dialogs)
 	}

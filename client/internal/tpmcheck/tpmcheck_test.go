@@ -24,6 +24,7 @@ func TestReport(t *testing.T) {
 	if Print(&b, Check(hardened), false) {
 		t.Error("hardened TPM failed")
 	}
+
 	want := `TPM               info  INTC, firmware 600.2.0.1, spec 1.59
 Commands          ok    all that Signet needs
 Owner password    ok    empty, as Signet needs
@@ -45,6 +46,7 @@ func TestReportProblem(t *testing.T) {
 	if !Print(&b, Check(f)[3:4], true) {
 		t.Error("no failure reported")
 	}
+
 	want := "Lockout password  \x1b[1;31mFAIL\x1b[0m  not set\n" +
 		"                        Anyone with TPM access (root, or malware that became root) can reset the\n" +
 		"                        lockout and guess PINs without limit, and clear the TPM.\n" +
@@ -77,11 +79,14 @@ func TestResults(t *testing.T) {
 				if got.Name != c.row {
 					continue
 				}
+
 				if got.Result != c.want || got.Why == "" || got.Fix == "" {
 					t.Errorf("%+v, want %s with why and fix", got, c.want)
 				}
+
 				return
 			}
+
 			t.Errorf("no row %q", c.row)
 		})
 	}

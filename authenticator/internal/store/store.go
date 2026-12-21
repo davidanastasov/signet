@@ -75,6 +75,7 @@ func (l Lock) MarshalJSON() ([]byte, error) {
 	j.SRKName, j.Parent = l.Lock.SRKName, l.Lock.Parent
 	j.Epoch = epochJSON{l.Lock.Handle, l.Lock.EpochName, l.Lock.Epoch}
 	j.PIN.Wrapped, j.PIN.Salt, j.PIN.Iterations = l.Lock.PIN, l.Salt, l.Iterations
+
 	return json.Marshal(j)
 }
 
@@ -83,11 +84,15 @@ func (l *Lock) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &j); err != nil {
 		return err
 	}
+
 	*l = Lock{
-		Lock: tpm.Lock{SRKName: j.SRKName, Handle: j.Epoch.Handle, EpochName: j.Epoch.Name,
-			Epoch: j.Epoch.Value, Parent: j.Parent, PIN: j.PIN.Wrapped},
+		Lock: tpm.Lock{
+			SRKName: j.SRKName, Handle: j.Epoch.Handle, EpochName: j.Epoch.Name,
+			Epoch: j.Epoch.Value, Parent: j.Parent, PIN: j.PIN.Wrapped,
+		},
 		Salt: j.PIN.Salt, Iterations: j.PIN.Iterations,
 	}
+
 	return nil
 }
 
@@ -107,6 +112,7 @@ func (p Pending) MarshalJSON() ([]byte, error) {
 	var j pendingJSON
 	j.Epoch.Value, j.Parent = p.Epoch, p.Parent
 	j.PIN.Duplicate, j.PIN.Seed, j.PIN.Salt, j.PIN.Iterations = p.Duplicate, p.Seed, p.Salt, p.Iterations
+
 	return json.Marshal(j)
 }
 
@@ -115,11 +121,13 @@ func (p *Pending) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &j); err != nil {
 		return err
 	}
+
 	*p = Pending{
 		Pending:    tpm.Pending{Epoch: j.Epoch.Value, Parent: j.Parent, Duplicate: j.PIN.Duplicate, Seed: j.PIN.Seed},
 		Salt:       j.PIN.Salt,
 		Iterations: j.PIN.Iterations,
 	}
+
 	return nil
 }
 
@@ -142,6 +150,7 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+
 	return &Store{dir}, nil
 }
 
@@ -151,9 +160,11 @@ func Root() (string, error) {
 	if dir, _, _ := strings.Cut(os.Getenv("STATE_DIRECTORY"), ":"); filepath.IsAbs(dir) {
 		return dir, nil
 	}
+
 	if dir := os.Getenv("SIGNET_STATE"); filepath.IsAbs(dir) {
 		return dir, nil
 	}
+
 	return "", errors.New("no state folder: run under systemd (StateDirectory=) or set SIGNET_STATE to an absolute path")
 }
 
@@ -177,10 +188,12 @@ func (s *Store) flocked(fn func() error) error {
 	if err != nil {
 		return err
 	}
+
 	defer func() { _ = f.Close() }() // also releases the flock
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		return fmt.Errorf("lock state: %w", err)
 	}
+
 	return fn()
 }
 
@@ -191,10 +204,12 @@ func (s *Store) locked(fn func(*state) (save bool, err error)) error {
 		if err := s.read(passkeysFile, &st); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+
 		save, err := fn(&st)
 		if err != nil || !save {
 			return err
 		}
+
 		return s.write(passkeysFile, &st)
 	})
 }
@@ -205,9 +220,11 @@ func (s *Store) read(name string, v any) error {
 	if err != nil {
 		return err
 	}
+
 	if err := json.Unmarshal(data, v); err != nil {
 		return fmt.Errorf("%s is damaged: %w", s.path(name), err)
 	}
+
 	return nil
 }
 
@@ -218,6 +235,7 @@ func readOptional[T any](s *Store, name string) (*T, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
+
 	return v, err
 }
 
@@ -227,39 +245,48 @@ func (s *Store) write(name string, v any) error {
 	if err != nil {
 		return err
 	}
+
 	tmp, err := os.CreateTemp(s.dir, "state-*.tmp") // mode 0600
 	if err != nil {
 		return err
 	}
+
 	defer func() { _ = os.Remove(tmp.Name()) }() // no-op after the rename
 	_, err = tmp.Write(data)
 	if err == nil {
 		err = tmp.Sync()
 	}
+
 	if err = errors.Join(err, tmp.Close()); err != nil {
 		return err
 	}
+
 	if err := os.Rename(tmp.Name(), s.path(name)); err != nil {
 		return err
 	}
+
 	dir, err := os.Open(s.dir)
 	if err != nil {
 		return err
 	}
+
 	return errors.Join(dir.Sync(), dir.Close())
 }
 
 // Lock returns the lock, or nil if no PIN is set, and a PIN change in
 // progress, or nil if there is none.
-func (s *Store) Lock() (l *Lock, p *Pending, err error) {
+func (s *Store) Lock() (l *Lock, pending *Pending, err error) {
 	err = s.flocked(func() error {
 		if l, err = readOptional[Lock](s, lockFile); err != nil {
 			return err
 		}
-		p, err = readOptional[Pending](s, pendingFile)
+
+		pending, err = readOptional[Pending](s, pendingFile)
+
 		return err
 	})
-	return l, p, err
+
+	return l, pending, err
 }
 
 // ErrPINExists means a PIN is already set.
@@ -275,13 +302,14 @@ func (s *Store) CreateLock(l Lock) error {
 		case !errors.Is(err, os.ErrNotExist):
 			return err
 		}
+
 		return s.write(lockFile, &l)
 	})
 }
 
 // SavePending stores a PIN change before the TPM's epoch counter moves.
-func (s *Store) SavePending(p Pending) error {
-	return s.flocked(func() error { return s.write(pendingFile, &p) })
+func (s *Store) SavePending(pending Pending) error {
+	return s.flocked(func() error { return s.write(pendingFile, &pending) })
 }
 
 // SaveLock replaces the lock and ends a PIN change in progress. If the
@@ -292,9 +320,11 @@ func (s *Store) SaveLock(l Lock) error {
 		if err := s.write(lockFile, &l); err != nil {
 			return err
 		}
+
 		if err := os.Remove(s.path(pendingFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+
 		return nil
 	})
 }
@@ -305,10 +335,12 @@ func (s *Store) Remove() error {
 	if err != nil {
 		return err
 	}
+
 	defer func() { _ = f.Close() }()
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		return fmt.Errorf("lock state: %w", err)
 	}
+
 	return os.RemoveAll(s.dir)
 }
 
@@ -322,9 +354,12 @@ func (s *Store) Put(c Credential) error {
 				delete(st.Counters, counterKey(old.ID))
 				continue
 			}
+
 			kept = append(kept, old)
 		}
+
 		st.Credentials = append(kept, c)
+
 		return true, nil
 	})
 }
@@ -334,6 +369,7 @@ func (s *Store) Delete(credentialID []byte) error {
 	return s.locked(func(st *state) (bool, error) {
 		st.Credentials = slices.DeleteFunc(st.Credentials, func(c Credential) bool { return bytes.Equal(c.ID, credentialID) })
 		delete(st.Counters, counterKey(credentialID))
+
 		return true, nil
 	})
 }
@@ -346,8 +382,10 @@ func (s *Store) List(rpID string) (list []Credential, err error) {
 				list = append(list, c)
 			}
 		}
+
 		return false, nil
 	})
+
 	return list, err
 }
 
@@ -358,11 +396,14 @@ func (s *Store) NextCounter(credentialID []byte) (n uint32, err error) {
 		if st.Counters == nil {
 			st.Counters = map[string]uint32{}
 		}
+
 		key := counterKey(credentialID)
 		st.Counters[key]++
 		n = st.Counters[key]
+
 		return true, nil
 	})
+
 	return n, err
 }
 
@@ -377,6 +418,7 @@ func (s *Store) Failures() (n int, err error) {
 		n = st.Failures
 		return false, nil
 	})
+
 	return n, err
 }
 
@@ -385,8 +427,10 @@ func (s *Store) RecordFailure() (n int, err error) {
 	err = s.locked(func(st *state) (bool, error) {
 		st.Failures++
 		n = st.Failures
+
 		return true, nil
 	})
+
 	return n, err
 }
 
@@ -395,6 +439,7 @@ func (s *Store) ResetFailures() error {
 	return s.locked(func(st *state) (bool, error) {
 		save := st.Failures != 0
 		st.Failures = 0
+
 		return save, nil
 	})
 }

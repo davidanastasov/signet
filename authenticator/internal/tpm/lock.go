@@ -73,11 +73,13 @@ func policyDigest(cmds ...tpm2.PolicyCommand) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	for _, c := range cmds {
 		if err := c.Update(calc); err != nil {
 			return nil, err
 		}
 	}
+
 	return calc.Hash().Digest, nil
 }
 
@@ -89,8 +91,10 @@ func pinPolicyBranches() (tpm2.TPMLDigest, error) {
 		if err != nil {
 			return out, err
 		}
+
 		out.Digests = append(out.Digests, tpm2.TPM2BDigest{Buffer: d})
 	}
+
 	return out, nil
 }
 
@@ -99,7 +103,9 @@ func pinTemplate() (tpm2.TPMTPublic, error) {
 	if err != nil {
 		return tpm2.TPMTPublic{}, err
 	}
+
 	policy, err := policyDigest(tpm2.PolicyOr{PHashList: branches})
+
 	return tpm2.TPMTPublic{
 		Type:    tpm2.TPMAlgKeyedHash,
 		NameAlg: tpm2.TPMAlgSHA256,
@@ -129,6 +135,7 @@ func (l *Lock) lockParentTemplate(k uint64) (tpm2.TPMTPublic, error) {
 	p.ObjectAttributes.UserWithAuth = false
 	p.ObjectAttributes.AdminWithPolicy = true
 	p.AuthPolicy = tpm2.TPM2BDigest{Buffer: policy}
+
 	return p, err
 }
 
@@ -158,12 +165,14 @@ func policy(conn transport.TPM, opts []tpm2.AuthOption, steps ...func(tpm2.Sessi
 	if err != nil {
 		return nil, nil, fmt.Errorf("start policy session: %w", err)
 	}
+
 	for _, step := range steps {
 		if err := step(sess); err != nil {
 			_ = done()
 			return nil, nil, err
 		}
 	}
+
 	return sess, func() { _ = done() }, nil
 }
 
@@ -180,7 +189,9 @@ func (s srk) pinSession(auth []byte, cc tpm2.TPMCC, opts ...tpm2.AuthOption) (tp
 	if err != nil {
 		return nil, nil, err
 	}
+
 	opts = append(opts, tpm2.Auth(auth), tpm2.Salted(s.handle, s.pub))
+
 	return policy(s.conn, opts, commandCode(s.conn, cc),
 		func(sess tpm2.Session) error {
 			_, err := tpm2.PolicyAuthValue{PolicySession: sess.Handle()}.Execute(s.conn)
@@ -201,11 +212,13 @@ func (s srk) proveSecret(sess tpm2.Session, a loaded, auth, ref []byte) error {
 			NonceTPM:      sess.NonceTPM(), // only valid for this session
 			PolicyRef:     tpm2.TPM2BNonce{Buffer: ref},
 		}.Execute(s.conn)
+
 		return err
 	})
 	if err != nil {
 		return fmt.Errorf("prove PIN: %w", mapError(err))
 	}
+
 	return nil
 }
 
@@ -216,11 +229,13 @@ func epochSession(conn transport.TPM, l *Lock, k uint64, opts ...tpm2.AuthOption
 		cmd.AuthHandle = tpm2.AuthHandle{Handle: tpm2.TPMHandle(l.Handle), Name: tpm2.TPM2BName{Buffer: l.EpochName}, Auth: tpm2.PasswordAuth(nil)}
 		cmd.PolicySession = sess.Handle()
 		_, err := cmd.Execute(conn)
+
 		return err
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("check epoch: %w", mapEpochError(err))
 	}
+
 	return sess, done, nil
 }
 
@@ -231,6 +246,7 @@ func mapEpochError(err error) error {
 			return fmt.Errorf("%w (%w)", ErrLockInvalid, err)
 		}
 	}
+
 	return mapLoadError(err)
 }
 
@@ -245,6 +261,7 @@ func loadUnder(conn transport.TPM, parent tpm2.AuthHandle, w Wrapped) (loaded, e
 	if err != nil {
 		return loaded{}, err
 	}
+
 	return loaded{rsp.ObjectHandle, rsp.Name}, nil
 }
 
@@ -254,6 +271,7 @@ func (s srk) load(w Wrapped) (loaded, error) {
 	if err != nil {
 		return o, fmt.Errorf("load: %w", mapLoadError(err))
 	}
+
 	return o, nil
 }
 
@@ -268,6 +286,7 @@ func loadInEpoch(conn transport.TPM, parent loaded, l *Lock, k uint64, w Wrapped
 	if err != nil {
 		return o, fmt.Errorf("load PIN object: %w", mapEpochError(err))
 	}
+
 	return o, nil
 }
 
@@ -277,12 +296,14 @@ func (s srk) withPIN(l *Lock, fn func(loaded) error) error {
 	if err != nil {
 		return err
 	}
+
 	a, err := loadInEpoch(s.conn, p, l, l.Epoch, l.PIN)
 	flush(s.conn, p.handle)
 	if err != nil {
 		return err
 	}
 	defer flush(s.conn, a.handle)
+
 	return fn(a)
 }
 
@@ -292,6 +313,7 @@ func (s srk) newParent(l *Lock, k uint64) (Wrapped, error) {
 	if err != nil {
 		return Wrapped{}, err
 	}
+
 	rsp, err := tpm2.Create{
 		ParentHandle: s.loaded().auth(tpm2.PasswordAuth(nil)),
 		InPublic:     tpm2.New2B(tmpl),
@@ -299,6 +321,7 @@ func (s srk) newParent(l *Lock, k uint64) (Wrapped, error) {
 	if err != nil {
 		return Wrapped{}, fmt.Errorf("create lock parent: %w", mapError(err))
 	}
+
 	return Wrapped{Private: rsp.OutPrivate.Buffer, Public: rsp.OutPublic.Bytes()}, nil
 }
 
@@ -317,12 +340,13 @@ func (s srk) moveTo(a, parent loaded, auth []byte) (*tpm2.DuplicateResponse, err
 	if err != nil {
 		return nil, fmt.Errorf("move PIN object: %w", mapError(err))
 	}
+
 	return rsp, nil
 }
 
 // finish imports a moved A under P_{k+1}, which E must already allow.
-func (s srk) finish(l *Lock, p *Pending, parent loaded) (*Lock, error) {
-	sess, done, err := epochSession(s.conn, l, p.Epoch)
+func (s srk) finish(l *Lock, pending *Pending, parent loaded) (*Lock, error) {
+	sess, done, err := epochSession(s.conn, l, pending.Epoch)
 	if err != nil {
 		return nil, err
 	}
@@ -330,16 +354,18 @@ func (s srk) finish(l *Lock, p *Pending, parent loaded) (*Lock, error) {
 	rsp, err := tpm2.Import{
 		ParentHandle: parent.auth(sess),
 		ObjectPublic: tpm2.BytesAs2B[tpm2.TPMTPublic](l.PIN.Public),
-		Duplicate:    tpm2.TPM2BPrivate{Buffer: p.Duplicate},
-		InSymSeed:    tpm2.TPM2BEncryptedSecret{Buffer: p.Seed},
+		Duplicate:    tpm2.TPM2BPrivate{Buffer: pending.Duplicate},
+		InSymSeed:    tpm2.TPM2BEncryptedSecret{Buffer: pending.Seed},
 		Symmetric:    tpm2.TPMTSymDef{Algorithm: tpm2.TPMAlgNull},
 	}.Execute(s.conn)
 	if err != nil {
 		return nil, fmt.Errorf("import PIN object: %w", mapEpochError(err))
 	}
+
 	out := *l
-	out.Epoch, out.Parent = p.Epoch, p.Parent
+	out.Epoch, out.Parent = pending.Epoch, pending.Parent
 	out.PIN = Wrapped{Private: rsp.OutPrivate.Buffer, Public: l.PIN.Public}
+
 	return &out, nil
 }
 
@@ -353,19 +379,24 @@ func freeEpochHandle(conn transport.TPM) (tpm2.TPMHandle, error) {
 		if err != nil {
 			return 0, fmt.Errorf("list NV indices: %w", err)
 		}
+
 		list, err := rsp.CapabilityData.Data.Handles()
 		if err != nil {
 			return 0, err
 		}
+
 		for _, h := range list.Handle { // ascending, from next on
 			if h != next {
 				break
 			}
+
 			next++
 		}
+
 		if next > EpochLast {
 			return 0, errors.New("no free NV index for an epoch counter")
 		}
+
 		if len(list.Handle) == 0 || list.Handle[len(list.Handle)-1] >= next || !rsp.MoreData {
 			return next, nil
 		}
@@ -378,6 +409,7 @@ func readEpoch(conn transport.TPM, h tpm2.TPMHandle) (tpm2.TPM2BName, uint64, er
 	if err != nil {
 		return tpm2.TPM2BName{}, 0, fmt.Errorf("read epoch: %w", mapEpochError(err))
 	}
+
 	rsp, err := tpm2.NVRead{
 		AuthHandle: tpm2.AuthHandle{Handle: h, Name: pub.NVName, Auth: tpm2.PasswordAuth(nil)},
 		NVIndex:    tpm2.NamedHandle{Handle: h, Name: pub.NVName},
@@ -386,6 +418,7 @@ func readEpoch(conn transport.TPM, h tpm2.TPMHandle) (tpm2.TPM2BName, uint64, er
 	if err != nil {
 		return pub.NVName, 0, fmt.Errorf("read epoch: %w", mapEpochError(err))
 	}
+
 	return pub.NVName, binary.BigEndian.Uint64(rsp.Data.Buffer), nil
 }
 
@@ -396,6 +429,7 @@ func incrementEpoch(conn transport.TPM, h tpm2.TPMHandle) error {
 		return err
 	}
 	defer done()
+
 	return incrementWith(conn, h, sess)
 }
 
@@ -405,6 +439,7 @@ func incrementWith(conn transport.TPM, h tpm2.TPMHandle, sess tpm2.Session) erro
 	if err != nil {
 		return fmt.Errorf("increment epoch: %w", mapEpochError(err))
 	}
+
 	_, err = tpm2.NVIncrement{
 		AuthHandle: tpm2.AuthHandle{Handle: h, Name: pub.NVName, Auth: sess},
 		NVIndex:    tpm2.NamedHandle{Handle: h, Name: pub.NVName},
@@ -412,6 +447,7 @@ func incrementWith(conn transport.TPM, h tpm2.TPMHandle, sess tpm2.Session) erro
 	if err != nil {
 		return fmt.Errorf("increment epoch: %w", mapEpochError(err))
 	}
+
 	return nil
 }
 
@@ -421,6 +457,7 @@ func undefine(conn transport.TPM, h tpm2.TPMHandle, name tpm2.TPM2BName) error {
 		AuthHandle: tpm2.AuthHandle{Handle: tpm2.TPMRHOwner, Auth: tpm2.PasswordAuth(nil)},
 		NVIndex:    tpm2.NamedHandle{Handle: h, Name: name},
 	}.Execute(conn)
+
 	return err
 }
 
@@ -434,24 +471,29 @@ func (t *TPM) NewLock(auth []byte) (*Lock, error) {
 	if err := checkAuth(auth); err != nil {
 		return nil, err
 	}
+
 	seal := make([]byte, 32)
 	if _, err := rand.Read(seal); err != nil {
 		return nil, err
 	}
+
 	tmpl, err := pinTemplate()
 	if err != nil {
 		return nil, err
 	}
+
 	var out *Lock
 	err = t.withSRK(nil, func(s srk) (err error) {
 		h, err := freeEpochHandle(s.conn)
 		if err != nil {
 			return err
 		}
+
 		pub, err := epochNVPublic(h)
 		if err != nil {
 			return err
 		}
+
 		_, err = tpm2.NVDefineSpace{
 			AuthHandle: tpm2.AuthHandle{Handle: tpm2.TPMRHOwner, Auth: tpm2.PasswordAuth(nil)},
 			PublicInfo: tpm2.New2B(pub),
@@ -459,6 +501,7 @@ func (t *TPM) NewLock(auth []byte) (*Lock, error) {
 		if err != nil {
 			return fmt.Errorf("define epoch counter: %w", err)
 		}
+
 		defer func() {
 			if err != nil { // nothing refers to E yet
 				if pub, rerr := (tpm2.NVReadPublic{NVIndex: h}).Execute(s.conn); rerr == nil {
@@ -471,14 +514,17 @@ func (t *TPM) NewLock(auth []byte) (*Lock, error) {
 		if err := incrementEpoch(s.conn, h); err != nil {
 			return err
 		}
+
 		name, k, err := readEpoch(s.conn, h)
 		if err != nil {
 			return err
 		}
+
 		l := &Lock{SRKName: s.name.Buffer, Handle: uint32(h), EpochName: name.Buffer, Epoch: k}
 		if l.Parent, err = s.newParent(l, k); err != nil {
 			return err
 		}
+
 		p, err := s.load(l.Parent)
 		if err != nil {
 			return err
@@ -501,10 +547,13 @@ func (t *TPM) NewLock(auth []byte) (*Lock, error) {
 		if err != nil {
 			return fmt.Errorf("create PIN object: %w", mapEpochError(err))
 		}
+
 		l.PIN = Wrapped{Private: rsp.OutPrivate.Buffer, Public: rsp.OutPublic.Bytes()}
 		out = l
+
 		return nil
 	})
+
 	return out, err
 }
 
@@ -513,6 +562,7 @@ func (t *TPM) CheckPIN(l *Lock, auth []byte) error {
 	if err := checkAuth(auth); err != nil {
 		return err
 	}
+
 	return t.withSRK(l.SRKName, func(s srk) error {
 		return s.withPIN(l, func(a loaded) error {
 			return s.withSession(auth, func(session tpm2.Session) error {
@@ -531,23 +581,27 @@ func (t *TPM) Rotate(l *Lock, oldAuth, newAuth []byte, save func(*Pending) error
 	if err := errors.Join(checkAuth(oldAuth), checkAuth(newAuth)); err != nil {
 		return nil, err
 	}
+
 	var out *Lock
 	err := t.withSRK(l.SRKName, func(s srk) error {
 		next, err := s.newParent(l, l.Epoch+1)
 		if err != nil {
 			return err
 		}
+
 		// Rounds, because swtpm and raw TPMs hold three loaded objects.
 		// Round 1: SRK, P_k, A. Change A's PIN; this copy is never saved.
 		p, err := s.load(l.Parent)
 		if err != nil {
 			return err
 		}
+
 		changed, err := s.changePIN(l, p, oldAuth, newAuth)
 		if err != nil {
 			flush(s.conn, p.handle)
 			return err
 		}
+
 		a, err := loadInEpoch(s.conn, p, l, l.Epoch, Wrapped{Private: changed, Public: l.PIN.Public})
 		flush(s.conn, p.handle)
 		if err != nil {
@@ -556,25 +610,30 @@ func (t *TPM) Rotate(l *Lock, oldAuth, newAuth []byte, save func(*Pending) error
 		defer flush(s.conn, a.handle)
 
 		// Round 2: SRK, A, P_{k+1}. Move A, save, increment, import.
-		np, err := s.load(next)
+		nextParent, err := s.load(next)
 		if err != nil {
 			return err
 		}
-		defer flush(s.conn, np.handle)
-		dup, err := s.moveTo(a, np, newAuth)
+		defer flush(s.conn, nextParent.handle)
+		dup, err := s.moveTo(a, nextParent, newAuth)
 		if err != nil {
 			return err
 		}
+
 		pending := &Pending{Epoch: l.Epoch + 1, Parent: next, Duplicate: dup.Duplicate.Buffer, Seed: dup.OutSymSeed.Buffer}
 		if err := save(pending); err != nil {
 			return fmt.Errorf("save pending rotation: %w", err)
 		}
+
 		if err := incrementEpoch(s.conn, tpm2.TPMHandle(l.Handle)); err != nil {
 			return err
 		}
-		out, err = s.finish(l, pending, np)
+
+		out, err = s.finish(l, pending, nextParent)
+
 		return err
 	})
+
 	return out, err
 }
 
@@ -599,6 +658,7 @@ func (s srk) changePIN(l *Lock, p loaded, oldAuth, newAuth []byte) ([]byte, erro
 	if err != nil {
 		return nil, fmt.Errorf("change PIN: %w", mapError(err))
 	}
+
 	return rsp.OutPrivate.Buffer, nil
 }
 
@@ -611,6 +671,7 @@ func epochOf(conn transport.TPM, l *Lock) (uint64, error) {
 	case !bytes.Equal(name.Buffer, l.EpochName):
 		return 0, fmt.Errorf("%w: epoch counter defined again", ErrLockInvalid)
 	}
+
 	return k, nil
 }
 
@@ -622,13 +683,14 @@ func (t *TPM) CheckLock(l *Lock) error {
 		if err == nil && k != l.Epoch {
 			err = fmt.Errorf("%w: epoch %d, lock %d", ErrLockInvalid, k, l.Epoch)
 		}
+
 		return err
 	})
 }
 
 // Complete finishes a pending rotation of l. It returns nil if the rotation
 // never reached the TPM, so l is still the lock.
-func (t *TPM) Complete(l *Lock, p *Pending) (*Lock, error) {
+func (t *TPM) Complete(l *Lock, pending *Pending) (*Lock, error) {
 	var out *Lock
 	err := t.withSRK(l.SRKName, func(s srk) error {
 		k, err := epochOf(s.conn, l)
@@ -637,17 +699,20 @@ func (t *TPM) Complete(l *Lock, p *Pending) (*Lock, error) {
 			return err
 		case k == l.Epoch:
 			return nil
-		case k != p.Epoch:
+		case k != pending.Epoch:
 			return fmt.Errorf("%w: epoch %d, lock %d", ErrLockInvalid, k, l.Epoch)
 		}
-		np, err := s.load(p.Parent)
+
+		nextParent, err := s.load(pending.Parent)
 		if err != nil {
 			return err
 		}
-		defer flush(s.conn, np.handle)
-		out, err = s.finish(l, p, np)
+		defer flush(s.conn, nextParent.handle)
+		out, err = s.finish(l, pending, nextParent)
+
 		return err
 	})
+
 	return out, err
 }
 
@@ -660,6 +725,7 @@ func (t *TPM) DeleteLock(l *Lock) error {
 		if h < EpochFirst || h > EpochLast {
 			return fmt.Errorf("NV index %#x is not an epoch counter", h)
 		}
+
 		pub, err := tpm2.NVReadPublic{NVIndex: h}.Execute(conn)
 		switch {
 		case errors.Is(err, tpm2.TPMRCHandle):
@@ -669,9 +735,11 @@ func (t *TPM) DeleteLock(l *Lock) error {
 		case !bytes.Equal(pub.NVName.Buffer, l.EpochName):
 			return nil // not ours
 		}
+
 		if err := undefine(conn, h, pub.NVName); err != nil {
 			return fmt.Errorf("delete epoch counter: %w", err)
 		}
+
 		return nil
 	})
 }

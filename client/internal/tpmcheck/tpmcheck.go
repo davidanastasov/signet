@@ -45,17 +45,21 @@ func Check(f dbusapi.TPMConfig) []Finding {
 		fw1>>16, fw1&0xffff, fw2>>16, fw2&0xffff, f.SpecRevision/100, f.SpecRevision%100)}}
 
 	if len(f.MissingCommands) > 0 {
-		out = append(out, Finding{Name: "Commands", Result: Fail, Value: "missing: " + strings.Join(f.MissingCommands, ", "),
-			Why: "Signet cannot run on this TPM.", Fix: "a firmware update may add them"})
+		out = append(out, Finding{
+			Name: "Commands", Result: Fail, Value: "missing: " + strings.Join(f.MissingCommands, ", "),
+			Why: "Signet cannot run on this TPM.", Fix: "a firmware update may add them",
+		})
 	} else {
 		out = append(out, Finding{Name: "Commands", Result: OK, Value: "all that Signet needs"})
 	}
 
 	if f.OwnerAuthSet {
-		out = append(out, Finding{Name: "Owner password", Result: Fail, Value: "set",
+		out = append(out, Finding{
+			Name: "Owner password", Result: Fail, Value: "set",
 			Why:  "Signet makes its storage key and PIN counters with an empty owner password, so it cannot set PINs or make passkeys.",
 			Fix:  "sudo tpm2_changeauth -c owner -p file:-",
-			Note: "Type the current owner password; the new one is empty."})
+			Note: "Type the current owner password; the new one is empty.",
+		})
 	} else {
 		out = append(out, Finding{Name: "Owner password", Result: OK, Value: "empty, as Signet needs"})
 	}
@@ -63,10 +67,12 @@ func Check(f dbusapi.TPMConfig) []Finding {
 	if f.LockoutAuthSet {
 		out = append(out, Finding{Name: "Lockout password", Result: OK, Value: "set; after a wrong one, the next try waits " + duration(f.LockoutRecovery)})
 	} else {
-		out = append(out, Finding{Name: "Lockout password", Result: Fail, Value: "not set",
+		out = append(out, Finding{
+			Name: "Lockout password", Result: Fail, Value: "not set",
 			Why:  "Anyone with TPM access (root, or malware that became root) can reset the lockout and guess PINs without limit, and clear the TPM.",
 			Fix:  "sudo tpm2_changeauth -c lockout file:-",
-			Note: "Type a long random password and keep it off this machine (password manager, paper). If it is lost, only the firmware setup can clear the TPM, which destroys every key in it."})
+			Note: "Type a long random password and keep it off this machine (password manager, paper). If it is lost, only the firmware setup can clear the TPM, which destroys every key in it.",
+		})
 	}
 
 	out = append(out, lockout(f)...)
@@ -76,17 +82,21 @@ func Check(f dbusapi.TPMConfig) []Finding {
 
 // lockout judges the dictionary-attack settings and state.
 func lockout(f dbusapi.TPMConfig) []Finding {
-	tune := Finding{Name: "Lockout limit",
+	tune := Finding{
+		Name: "Lockout limit",
 		Fix:  fmt.Sprintf("sudo tpm2_dictionarylockout -s -n %d -t %d -l 86400 -p file:-", maxTries, 2*minInterval),
-		Note: "Needs the lockout password."}
+		Note: "Needs the lockout password.",
+	}
 	switch {
 	case f.LockoutInterval == 0:
 		tune.Result, tune.Value = Fail, "off (interval 0)"
 		tune.Why = "Wrong PINs are never counted: guessing is unlimited."
+
 		return []Finding{tune}
 	case f.MaxAuthFail == 0:
 		tune.Result, tune.Value = Fail, "0 wrong PINs allowed"
 		tune.Why = "The TPM is always in lockout: no PIN works."
+
 		return []Finding{tune}
 	}
 
@@ -100,15 +110,19 @@ func lockout(f dbusapi.TPMConfig) []Finding {
 	} else {
 		tune = Finding{Name: tune.Name, Result: OK, Value: tune.Value}
 	}
+
 	out := []Finding{tune}
 
 	if f.InLockout {
-		out = append(out, Finding{Name: "Wrong PINs", Result: Warn, Value: "in lockout",
+		out = append(out, Finding{
+			Name: "Wrong PINs", Result: Warn, Value: "in lockout",
 			Why: fmt.Sprintf("No PIN works until the TPM forgives a failure, within %s of running time.", duration(f.LockoutInterval)),
-			Fix: "sudo tpm2_dictionarylockout -c -p file:-", Note: "Or wait. Needs the lockout password."})
+			Fix: "sudo tpm2_dictionarylockout -c -p file:-", Note: "Or wait. Needs the lockout password.",
+		})
 	} else {
 		out = append(out, Finding{Name: "Wrong PINs", Result: Info, Value: fmt.Sprintf("%d of %d counted", f.LockoutCounter, f.MaxAuthFail)})
 	}
+
 	return out
 }
 
@@ -121,6 +135,7 @@ func duration(s uint32) string {
 			d = strings.TrimSuffix(d, "0m")
 		}
 	}
+
 	return d
 }
 
@@ -146,6 +161,7 @@ func Print(w io.Writer, findings []Finding, color bool) (failed bool) {
 	default:
 		_, _ = fmt.Fprintf(w, "\n%s\n", paint(color, colors[OK], "all checks passed"))
 	}
+
 	return fails > 0
 }
 
@@ -159,6 +175,7 @@ func Count(findings []Finding) (fails, warns int) {
 			warns++
 		}
 	}
+
 	return fails, warns
 }
 
@@ -168,15 +185,18 @@ func Rows(w io.Writer, findings []Finding, color bool) {
 	for _, f := range findings {
 		width = max(width, len(f.Name))
 	}
+
 	indent := strings.Repeat(" ", width+2+4+2)
 	for _, f := range findings {
 		_, _ = fmt.Fprintf(w, "%-*s  %s  %s\n", width, f.Name, paint(color, colors[f.Result], fmt.Sprintf("%-4s", f.Result)), f.Value)
 		for _, line := range wrap(f.Why, 72) {
 			_, _ = fmt.Fprintf(w, "%s%s\n", indent, line)
 		}
+
 		if f.Fix != "" {
 			_, _ = fmt.Fprintf(w, "%s%s %s\n", indent, paint(color, cyan, "fix:"), f.Fix)
 		}
+
 		for _, line := range wrap(f.Note, 72) {
 			_, _ = fmt.Fprintf(w, "%s     %s\n", indent, paint(color, dim, line))
 		}
@@ -187,6 +207,7 @@ func paint(color bool, c, s string) string {
 	if !color {
 		return s
 	}
+
 	return c + s + reset
 }
 
@@ -199,14 +220,18 @@ func wrap(text string, width int) []string {
 			lines = append(lines, line)
 			line = ""
 		}
+
 		if line != "" {
 			line += " "
 		}
+
 		line += word
 	}
+
 	if line != "" {
 		lines = append(lines, line)
 	}
+
 	return lines
 }
 
@@ -215,5 +240,6 @@ func plural(n int, noun string) string {
 	if n == 1 {
 		return "1 " + noun
 	}
+
 	return fmt.Sprintf("%d %ss", n, noun)
 }

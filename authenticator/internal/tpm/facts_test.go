@@ -14,16 +14,20 @@ func TestFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	f, err := dev.Facts()
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if f.OwnerAuthSet || f.LockoutAuthSet || f.InLockout {
 		t.Errorf("fresh TPM: %+v", f)
 	}
+
 	if f.Manufacturer == "" || f.SpecRevision < 100 {
 		t.Errorf("fresh TPM: %+v", f)
 	}
+
 	if len(f.Missing) != 0 {
 		t.Errorf("swtpm lacks %v", f.Missing)
 	}
@@ -34,6 +38,7 @@ func TestFacts(t *testing.T) {
 	if f, err = dev.Facts(); err != nil {
 		t.Fatal(err)
 	}
+
 	want := Lockout{Failed: 0, Max: 32}
 	if !f.OwnerAuthSet || !f.LockoutAuthSet || f.Lockout != want || f.LockoutInterval != 3600 || f.LockoutRecovery != 86400 {
 		t.Errorf("after setup: %+v", f)
