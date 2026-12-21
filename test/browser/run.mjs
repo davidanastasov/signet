@@ -80,16 +80,18 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   assert.doesNotMatch(dialogs, /bob|CONFIRM/);
   console.log(`${name}: ok: account chosen in the extension's window, then the PIN`);
   // Closing it is a cancel: as with pinentry, the request goes to the browser's own
-  // WebAuthn, which has no authenticator here; it is aborted after a moment.
+  // WebAuthn, made to refuse at once. A close that is missed runs into the abort.
   answers(pin);
   const before = daemon.log.length;
+  const restore = await browser.nativeRefuses();
   const closed = attempt(`new Promise((resolve, reject) => {
     const c = new AbortController();
     setTimeout(() => c.abort(), 3000);
     post("/login/begin").then((o) => navigator.credentials.get({publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(o.publicKey), signal: c.signal})).then(resolve, reject);
   })`);
   await browser.chooser(inChooser("window.close()"));
-  assert.ok(["NotAllowedError", "AbortError"].includes((await closed).exception));
+  assert.equal((await closed).exception, "NotAllowedError");
+  await restore();
   assert.doesNotMatch(daemon.log.slice(before), /method=GetAssertion/, "a closed chooser reached the service");
   console.log(`${name}: ok: closing the chooser cancels`);
 

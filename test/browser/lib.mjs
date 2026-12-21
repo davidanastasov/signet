@@ -103,6 +103,8 @@ async function firefox(home, env) {
       await value(`${card}.querySelector('#exception-button').click()`);
       await until("the page", async () => (await value("document.readyState + !!window.isSecureContext + !document.querySelector('net-error-card')")) === "completetruetrue");
     },
+    // With no authenticator its own WebAuthn already refuses at once.
+    nativeRefuses: async () => async () => {},
     close: () => child.kill("SIGKILL"),
   };
 }
@@ -160,6 +162,17 @@ async function brave(home, env) {
       await until("warning page", async () => (await value("typeof certificateErrorPageController")) === "object");
       await value("certificateErrorPageController.proceed()");
       await until("the page", async () => (await value("document.readyState + typeof certificateErrorPageController")) === "completeundefined");
+    },
+    // The browser's own WebAuthn refuses at once rather than waiting for a device.
+    nativeRefuses: async () => {
+      await send("WebAuthn.enable", { enableUI: false }, sessionId);
+      const { authenticatorId } = await send("WebAuthn.addVirtualAuthenticator", { options: {
+        protocol: "ctap2", transport: "usb", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
+      } }, sessionId);
+      return async () => {
+        await send("WebAuthn.removeVirtualAuthenticator", { authenticatorId }, sessionId);
+        await send("WebAuthn.disable", {}, sessionId);
+      };
     },
     close: () => child.kill("SIGKILL"),
   };
