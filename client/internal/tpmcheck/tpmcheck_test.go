@@ -13,7 +13,6 @@ var hardened = dbusapi.TPMConfig{
 	FirmwareVersion: 0x0258000200000001,
 	SpecRevision:    159,
 	LockoutAuthSet:  true,
-	PlatformEnabled: true,
 	LockoutCounter:  2,
 	MaxAuthFail:     32,
 	LockoutInterval: 7200,
@@ -22,20 +21,36 @@ var hardened = dbusapi.TPMConfig{
 
 func TestReport(t *testing.T) {
 	var b strings.Builder
-	if Print(&b, Check(hardened)) {
+	if Print(&b, Check(hardened), false) {
 		t.Error("hardened TPM failed")
 	}
-	want := `info  TPM 2.0 by INTC, firmware 600.2.0.1, spec 1.59
-ok    lockout password set: without it nobody can reset the lockout or clear the TPM from the OS
-ok    owner password empty, as Signet needs
-ok    32 wrong PINs, then one more every 2h
-info  after a wrong lockout password, the next try waits 1d
-info  2 of 32 wrong tries counted now
-info  the lockout password can clear the TPM from the OS (disableClear is off)
-info  platform hierarchy enabled: normal, the firmware holds its password
+	want := `TPM               info  INTC, firmware 600.2.0.1, spec 1.59
+Commands          ok    all that Signet needs
+Owner password    ok    empty, as Signet needs
+Lockout password  ok    set; after a wrong one, the next try waits 24h
+Lockout limit     ok    32 wrong PINs, then 1 more every 2h
+Wrong PINs        info  2 of 32 counted
+
+all checks passed
 `
 	if b.String() != want {
 		t.Errorf("got\n%s\nwant\n%s", b.String(), want)
+	}
+}
+
+func TestReportProblem(t *testing.T) {
+	f := hardened
+	f.LockoutAuthSet = false
+	var b strings.Builder
+	if !Print(&b, Check(f)[3:4], true) {
+		t.Error("no failure reported")
+	}
+	want := "Lockout password  \x1b[1;31mFAIL\x1b[0m  not set\n" +
+		"                        Anyone with TPM access (root, or malware that became root) can reset the\n" +
+		"                        lockout and guess PINs without limit, and clear the TPM.\n" +
+		"                        \x1b[36mfix:\x1b[0m sudo tpm2_changeauth -c lockout file:-\n"
+	if !strings.HasPrefix(b.String(), want) {
+		t.Errorf("got\n%q\nwant prefix\n%q", b.String(), want)
 	}
 }
 
@@ -43,36 +58,39 @@ func TestResults(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		change func(*dbusapi.TPMConfig)
+		row    string
 		want   Result
-		text   string
 	}{
-		{"no lockout password", func(f *dbusapi.TPMConfig) { f.LockoutAuthSet = false }, Fail, "no lockout password"},
-		{"owner password", func(f *dbusapi.TPMConfig) { f.OwnerAuthSet = true }, Fail, "owner password set"},
-		{"protection off", func(f *dbusapi.TPMConfig) { f.LockoutInterval = 0 }, Fail, "protection is off"},
-		{"no tries", func(f *dbusapi.TPMConfig) { f.MaxAuthFail = 0 }, Fail, "always in lockout"},
-		{"missing command", func(f *dbusapi.TPMConfig) { f.MissingCommands = []string{"PolicyNV"} }, Fail, "PolicyNV"},
-		{"many tries", func(f *dbusapi.TPMConfig) { f.MaxAuthFail = 33 }, Warn, "33 wrong PINs"},
-		{"short interval", func(f *dbusapi.TPMConfig) { f.LockoutInterval = 600 }, Warn, "every 10m"},
-		{"in lockout", func(f *dbusapi.TPMConfig) { f.InLockout = true }, Warn, "is in lockout"},
+		{"no lockout password", func(f *dbusapi.TPMConfig) { f.LockoutAuthSet = false }, "Lockout password", Fail},
+		{"owner password", func(f *dbusapi.TPMConfig) { f.OwnerAuthSet = true }, "Owner password", Fail},
+		{"protection off", func(f *dbusapi.TPMConfig) { f.LockoutInterval = 0 }, "Lockout limit", Fail},
+		{"no tries", func(f *dbusapi.TPMConfig) { f.MaxAuthFail = 0 }, "Lockout limit", Fail},
+		{"missing command", func(f *dbusapi.TPMConfig) { f.MissingCommands = []string{"PolicyNV"} }, "Commands", Fail},
+		{"many tries", func(f *dbusapi.TPMConfig) { f.MaxAuthFail = 33 }, "Lockout limit", Warn},
+		{"short interval", func(f *dbusapi.TPMConfig) { f.LockoutInterval = 1000 }, "Lockout limit", Warn},
+		{"in lockout", func(f *dbusapi.TPMConfig) { f.InLockout = true }, "Wrong PINs", Warn},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := hardened
 			c.change(&f)
-			var found bool
 			for _, got := range Check(f) {
-				if strings.Contains(got.Text, c.text) {
-					found = true
-					if got.Result != c.want {
-						t.Errorf("%q: %s, want %s", got.Text, got.Result, c.want)
-					}
-					if c.want != OK && c.want != Info && got.Fix == "" {
-						t.Errorf("%q: no fix", got.Text)
-					}
+				if got.Name != c.row {
+					continue
 				}
+				if got.Result != c.want || got.Why == "" || got.Fix == "" {
+					t.Errorf("%+v, want %s with why and fix", got, c.want)
+				}
+				return
 			}
-			if !found {
-				t.Errorf("no finding contains %q", c.text)
-			}
+			t.Errorf("no row %q", c.row)
 		})
+	}
+}
+
+func TestDuration(t *testing.T) {
+	for s, want := range map[uint32]string{0: "0s", 45: "45s", 600: "10m", 1000: "16m40s", 3600: "1h", 5400: "1h30m", 86400: "24h"} {
+		if got := duration(s); got != want {
+			t.Errorf("duration(%d) = %q, want %q", s, got, want)
+		}
 	}
 }

@@ -140,7 +140,9 @@ func (a *app) tpm(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if tpmcheck.Print(os.Stdout, tpmcheck.Check(f)) {
+	_, err = unix.IoctlGetTermios(int(os.Stdout.Fd()), unix.TCGETS) //nolint:gosec // descriptors fit
+	color := err == nil && os.Getenv("NO_COLOR") == ""
+	if tpmcheck.Print(os.Stdout, tpmcheck.Check(f), color) {
 		return errors.New("a TPM check failed")
 	}
 	return nil

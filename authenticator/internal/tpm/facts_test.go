@@ -18,10 +18,10 @@ func TestFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.OwnerAuthSet || f.LockoutAuthSet || f.DisableClear || f.InLockout {
+	if f.OwnerAuthSet || f.LockoutAuthSet || f.InLockout {
 		t.Errorf("fresh TPM: %+v", f)
 	}
-	if f.Manufacturer == "" || f.SpecRevision < 100 || !f.PlatformEnabled {
+	if f.Manufacturer == "" || f.SpecRevision < 100 {
 		t.Errorf("fresh TPM: %+v", f)
 	}
 	if len(f.Missing) != 0 {

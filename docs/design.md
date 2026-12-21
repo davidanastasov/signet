@@ -367,15 +367,15 @@ changes nothing either: its fixes are `tpm2-tools` commands for an administrator
 
 - **Lockout password: FAIL if empty.** Without it, root resets the lockout and guesses without limit (below), and can
   clear the TPM. The fix is `tpm2_changeauth -c lockout` with a long random password kept off the machine. If it is
-  lost, only the firmware setup can clear the TPM, which destroys every key in it.
+  lost, only the firmware setup can clear the TPM, which destroys every key in it. When set, the line also shows the
+  lockout recovery time: how long the TPM waits after a wrong lockout password.
 - **Owner password: FAIL if set.** Signet derives its SRK and defines epoch counters under the owner hierarchy with the
   empty password, so with one set it cannot set PINs or make passkeys.
 - **Lockout settings: FAIL if the interval is 0 or the maximum is 0; warn past 32 tries or under 1 h.** An interval of 0
   turns dictionary-attack protection off: wrong tries are never counted. A maximum of 0 keeps the TPM in lockout, so no
   PIN works (both checked on swtpm). The thresholds leave a guesser who bypasses Signet's own limit (root) about 114
   years for a 6-digit PIN.
-- **Info only:** manufacturer, firmware and spec version; the lockout recovery time; the failures counted now (warn
-  when in lockout); `disableClear`; whether the platform hierarchy is enabled. The TPM does not report when it will next
+- **Info only:** manufacturer, firmware and spec version; the wrong PINs counted now (warn when in lockout). The TPM does not report when it will next
   forgive a failure, only the interval, which runs while it is powered.
 - **Commands: FAIL if any that Signet sends is missing.**
 

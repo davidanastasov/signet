@@ -16,9 +16,7 @@ type Facts struct {
 	SpecRevision    uint32 // the spec version times 100, such as 159 for 1.59
 	OwnerAuthSet    bool
 	LockoutAuthSet  bool
-	DisableClear    bool
 	InLockout       bool
-	PlatformEnabled bool
 	Lockout         Lockout
 	LockoutInterval uint32 // seconds until the TPM forgives one failure
 	LockoutRecovery uint32 // seconds the lockout password is barred after a wrong try
@@ -68,13 +66,11 @@ func (t *TPM) Facts() (f Facts, err error) {
 		if err != nil {
 			return err
 		}
-		// Bits of TPMA_PERMANENT and TPMA_STARTUP_CLEAR (spec part 2, 8.6 and 8.7).
+		// Bits of TPMA_PERMANENT (spec part 2, 8.6).
 		perm := vars[tpm2.TPMPTPermanent]
 		f.OwnerAuthSet = perm&(1<<0) != 0
 		f.LockoutAuthSet = perm&(1<<2) != 0
-		f.DisableClear = perm&(1<<8) != 0
 		f.InLockout = perm&(1<<9) != 0
-		f.PlatformEnabled = vars[tpm2.TPMPTStartupClear]&(1<<0) != 0
 		f.Lockout = Lockout{Failed: vars[tpm2.TPMPTLockoutCounter], Max: vars[tpm2.TPMPTMaxAuthFail]}
 		f.LockoutInterval = vars[tpm2.TPMPTLockoutInterval]
 		f.LockoutRecovery = vars[tpm2.TPMPTLockoutRecovery]

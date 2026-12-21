@@ -73,9 +73,7 @@ type TPMConfig struct {
 	SpecRevision    uint32 // the spec version times 100
 	OwnerAuthSet    bool
 	LockoutAuthSet  bool
-	DisableClear    bool
 	InLockout       bool
-	PlatformEnabled bool
 	LockoutCounter  uint32
 	MaxAuthFail     uint32
 	LockoutInterval uint32 // seconds until the TPM forgives one wrong PIN
@@ -179,9 +177,7 @@ func (c *Client) TPMConfig(ctx context.Context) (TPMConfig, error) {
 		SpecRevision:    get[uint32](a, "specRevision", true),
 		OwnerAuthSet:    get[bool](a, "ownerAuthSet", true),
 		LockoutAuthSet:  get[bool](a, "lockoutAuthSet", true),
-		DisableClear:    get[bool](a, "disableClear", true),
 		InLockout:       get[bool](a, "inLockout", true),
-		PlatformEnabled: get[bool](a, "platformEnabled", true),
 		LockoutCounter:  get[uint32](a, "lockoutCounter", true),
 		MaxAuthFail:     get[uint32](a, "maxAuthFail", true),
 		LockoutInterval: get[uint32](a, "lockoutInterval", true),
