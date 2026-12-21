@@ -21,7 +21,7 @@ signet (CLI) ---------------+--> pinentry (PIN dialog)
 | `signetd` | System service. Runs as the account `signet` on the system bus, owns the TPM and the state, does WebAuthn. Shows no dialogs. Started by D-Bus on the first call, exits after a minute without calls. |
 | `signet-host` | Native messaging host. The browser starts one per request. Checks the origin and RP ID, builds `clientDataJSON`, shows the PIN dialog, calls `signetd`. |
 | `signet` | Command line client: PIN, list, create, sign, delete, unblock, reset. Same dialogs and same D-Bus calls as the host. |
-| Extension | Replaces `navigator.credentials.create/get` for passkeys on top-level pages and passes requests to the host. Chromium and Firefox. |
+| Extension | Replaces `navigator.credentials.create/get` for passkeys on top-level pages and passes requests to the host. Shows the account chooser when a site has several passkeys. Chromium and Firefox. |
 | `dbusapi` | The contract between service and clients: names, interface XML, PIN pipe, typed Go client. |
 | pinentry | The PIN dialog program, as GnuPG uses it. The first graphical one that starts; test builds (`-tags signettest`) take `SIGNET_PINENTRY`. |
 

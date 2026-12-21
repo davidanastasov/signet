@@ -52,7 +52,70 @@ async function connectionTrusted(origin, tabId) {
   }
 }
 
+// --- The account chooser ---
+//
+// A popup window of the extension's own page: the site can neither draw into it
+// nor script it.
+
+const CHOOSER = api.runtime.getURL("chooser.html");
+const choosers = new Map(); // id -> { question, choose }
+
+// Opens the chooser and calls reply once with an account index, or null when the
+// window is closed. Returns a function that closes the window.
+function openChooser(question, tab, reply) {
+  const id = crypto.randomUUID();
+  let windowId;
+  // The window can close before its page connects, so a closed port alone would miss it.
+  const removed = (closed) => {
+    if (closed !== windowId) return;
+    windowId = undefined;
+    choosers.get(id)?.choose(null);
+  };
+  api.windows.onRemoved.addListener(removed);
+  const close = () => {
+    choosers.delete(id);
+    api.windows.onRemoved.removeListener(removed);
+    if (windowId !== undefined) api.windows.remove(windowId).catch(() => {});
+    windowId = undefined;
+  };
+  choosers.set(id, {
+    question,
+    choose: (choice) => {
+      if (!choosers.has(id)) return;
+      close();
+      reply(choice);
+    },
+  });
+  // Tall enough for the accounts, up to a point; the list scrolls beyond it.
+  const width = 410, height = Math.min(660, 274 + 78 * question.accounts.length);
+  api.windows.get(tab.windowId)
+    .then((w) => ({ left: Math.round(w.left + (w.width - width) / 2), top: Math.round(w.top + (w.height - height) / 3) }))
+    .catch(() => ({}))
+    .then((where) => api.windows.create({ url: `${CHOOSER}#${id}`, type: "popup", width, height, focused: true, ...where }))
+    .then((w) => {
+      if (choosers.has(id)) windowId = w.id;
+      else api.windows.remove(w.id).catch(() => {}); // cancelled while opening
+    })
+    .catch(() => choosers.get(id)?.choose(null));
+  return close;
+}
+
+function serveChooser(port) {
+  const { sender } = port;
+  const entry = choosers.get(port.name.slice("chooser:".length));
+  if (sender.id !== api.runtime.id || !sender.url?.startsWith(CHOOSER) || !entry) {
+    port.disconnect();
+    return;
+  }
+  port.postMessage(entry.question);
+  port.onMessage.addListener(({ choice }) => {
+    entry.choose(Number.isInteger(choice) ? choice : null);
+  });
+  port.onDisconnect.addListener(() => entry.choose(null));
+}
+
 api.runtime.onConnect.addListener((page) => {
+  if (page.name.startsWith("chooser:")) return serveChooser(page);
   const { sender } = page;
   const fail = (name, message, fallback) => {
     page.postMessage({ error: { name, message, fallback } });
@@ -72,17 +135,27 @@ api.runtime.onConnect.addListener((page) => {
     }
     const host = api.runtime.connectNative("com.davidanastasov.signet");
     let answered = false;
+    let closeChooser = () => {};
     host.onMessage.addListener((answer) => {
+      if (answer.choose) {
+        closeChooser = openChooser(answer.choose, sender.tab, (choice) => host.postMessage({ choice }));
+        return;
+      }
       answered = true;
+      closeChooser();
       page.postMessage(answer);
       host.disconnect();
     });
     host.onDisconnect.addListener(() => {
+      closeChooser();
       const error = api.runtime.lastError ?? host.error;
       if (!answered) fail("NotAllowedError", `The passkey host stopped. ${error?.message ?? ""}`, true);
     });
-    // The page went away or cancelled: stopping the host closes the dialog.
-    page.onDisconnect.addListener(() => host.disconnect());
+    // The page went away or cancelled: stopping the host closes the dialogs.
+    page.onDisconnect.addListener(() => {
+      closeChooser();
+      host.disconnect();
+    });
     host.postMessage({ command: request.command, origin, options: request.options });
   });
 });

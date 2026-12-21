@@ -41,29 +41,63 @@ func (h *Host) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	go func() { // the extension sends nothing more; this ends when it hangs up
-		_, _ = io.Copy(io.Discard, in)
-		cancel()
+	// The only later messages are answers to a question of ours; this ends when the extension hangs up.
+	replies := make(chan []byte, 1)
+	go func() {
+		defer cancel()
+		for {
+			m, err := readMessage(in)
+			if err != nil {
+				return
+			}
+			select {
+			case replies <- m:
+			default:
+			}
+		}
 	}()
+	choose := func(ctx context.Context, q ChooseRequest) (int, error) {
+		if err := writeMessage(out, Question{Choose: &q}); err != nil {
+			return 0, err
+		}
+		select {
+		case m := <-replies:
+			var a Answer
+			if err := json.Unmarshal(m, &a); err != nil {
+				return 0, fmt.Errorf("%w: %w", errType, err)
+			}
+			if a.Choice == nil {
+				return 0, prompt.ErrCancelled
+			}
+			if *a.Choice < 0 || *a.Choice >= len(q.Accounts) {
+				return 0, fmt.Errorf("%w: no account %d", errType, *a.Choice)
+			}
+			return *a.Choice, nil
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
 
 	var req Request
 	var rsp Response
 	if err := json.Unmarshal(msg, &req); err != nil {
 		rsp.Error = toError(fmt.Errorf("%w: %w", errType, err))
-	} else if rsp.Result, err = h.handle(ctx, req); err != nil {
+	} else if rsp.Result, err = h.handle(ctx, req, choose); err != nil {
 		rsp.Error = toError(err)
 	}
 	return writeMessage(out, rsp)
 }
 
-func (h *Host) handle(ctx context.Context, req Request) (any, error) {
+type chooser func(context.Context, ChooseRequest) (int, error)
+
+func (h *Host) handle(ctx context.Context, req Request, choose chooser) (any, error) {
 	switch req.Command {
 	case "info":
 		return h.info(ctx)
 	case "create":
 		return h.create(ctx, req)
 	case "get":
-		return h.get(ctx, req)
+		return h.get(ctx, req, choose)
 	}
 	return nil, fmt.Errorf("%w: unknown command", errType)
 }
@@ -165,7 +199,7 @@ func (h *Host) create(ctx context.Context, req Request) (any, error) {
 	return cred, nil
 }
 
-func (h *Host) get(ctx context.Context, req Request) (any, error) {
+func (h *Host) get(ctx context.Context, req Request, choose chooser) (any, error) {
 	var opt getOptions
 	if err := json.Unmarshal(req.Options, &opt); err != nil {
 		return nil, fmt.Errorf("%w: %w", errType, err)
@@ -201,17 +235,15 @@ func (h *Host) get(ctx context.Context, req Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	names := make([]string, len(found))
-	for i, f := range found {
-		names[i] = f.Name
-	}
-	choice, err := prompt.Choose(ctx, dialogs, rpID, names)
-	if err != nil {
-		return nil, err
+	choice := 0
+	if len(found) > 1 {
+		if choice, err = choose(ctx, chooseRequest(rpID, found)); err != nil {
+			return nil, err
+		}
 	}
 	request := dbusapi.GetAssertionRequest{RPID: rpID, ClientDataHash: hash[:], CredentialID: found[choice].CredentialID}
 	var got *dbusapi.Assertion
-	ceremony := prompt.Ceremony{RPID: rpID, Account: names[choice]}
+	ceremony := prompt.Ceremony{RPID: rpID, Account: found[choice].Name}
 	err = prompt.Verify(ctx, dialogs, ceremony, func(pin string) (err error) {
 		got, err = c.GetAssertion(ctx, request, pin)
 		return err
@@ -228,6 +260,21 @@ func (h *Host) get(ctx context.Context, req Request) (any, error) {
 		ID: got.CredentialID, RawID: got.CredentialID, Type: "public-key", Attachment: "platform",
 		Response: a, Extensions: map[string]any{},
 	}, nil
+}
+
+// The names come from websites: cleaned as for the PIN dialog.
+func chooseRequest(rpID string, found []dbusapi.Account) ChooseRequest {
+	q := ChooseRequest{RPID: rpID, Accounts: make([]ChooseAccount, len(found))}
+	for i, f := range found {
+		if q.RPName == "" {
+			q.RPName = prompt.Clean(f.RPName)
+		}
+		q.Accounts[i] = ChooseAccount{UserName: prompt.Clean(f.UserName), DisplayName: prompt.Clean(f.DisplayName)}
+		if f.UserName == "" && f.DisplayName == "" {
+			q.Accounts[i].UserName = prompt.Clean(f.Name) // a service that sends only the account name
+		}
+	}
+	return q
 }
 
 func ids(list []descriptor) [][]byte {

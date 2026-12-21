@@ -34,12 +34,15 @@ type Authenticator struct {
 }
 
 type credential struct {
-	id                  []byte
-	rpID, user, display string
-	userID              []byte
-	key                 *ecdsa.PrivateKey
-	created             time.Time
-	counter             uint32
+	id      []byte
+	rpID    string
+	rpName  string
+	user    string
+	display string
+	userID  []byte
+	key     *ecdsa.PrivateKey
+	created time.Time
+	counter uint32
 }
 
 // StartAuthenticator connects to the bus, serves the interface, and takes the service's name.
@@ -134,6 +137,8 @@ func (a *Authenticator) find(rpID string, allow [][]byte) ([]map[string]dbus.Var
 		}
 		out = append(out, map[string]dbus.Variant{
 			"credentialId": dbus.MakeVariant(c.id), "account": dbus.MakeVariant(account),
+			"userName": dbus.MakeVariant(c.user), "userDisplayName": dbus.MakeVariant(c.display),
+			"rpName": dbus.MakeVariant(c.rpName),
 		})
 	}
 	return out, nil
@@ -155,7 +160,7 @@ func (a *Authenticator) make(req map[string]dbus.Variant, pinFD dbus.UnixFD) (ma
 		return nil, fail("Failed")
 	}
 	c := credential{
-		id: randomID(), rpID: get[string](req, "rpId"), userID: get[[]byte](req, "userId"),
+		id: randomID(), rpID: get[string](req, "rpId"), rpName: get[string](req, "rpName"), userID: get[[]byte](req, "userId"),
 		user: get[string](req, "userName"), display: get[string](req, "userDisplayName"),
 		key: key, created: time.Now(),
 	}

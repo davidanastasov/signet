@@ -1,0 +1,149 @@
+:root {
+  --bg: #f7f3f3;
+  --card: #ffffff;
+  --card-hover: #fff5f5;
+  --border: #e6dcdc;
+  --text: #1a0f10;
+  --muted: #6e5a5c;
+  --accent: #c8102e;
+  --avatar-from: #d0142f;
+  --avatar-to: #6f0717;
+  --avatar-text: #ffffff;
+  --shadow: 0 1px 2px rgb(26 15 16 / 0.06), 0 4px 14px rgb(26 15 16 / 0.06);
+  --shadow-hover: 0 2px 4px rgb(200 16 46 / 0.10), 0 8px 24px rgb(200 16 46 / 0.12);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0c0909;
+    --card: #181212;
+    --card-hover: #2d1418;
+    --border: #2e2222;
+    --text: #f5eeee;
+    --muted: #a99394;
+    --accent: #e5323f;
+    --avatar-from: #b8152c;
+    --avatar-to: #4a0610;
+    --shadow: 0 1px 2px rgb(0 0 0 / 0.4);
+    --shadow-hover: 0 0 0 1px rgb(229 50 63 / 0.35), 0 6px 24px rgb(229 50 63 / 0.28);
+  }
+}
+
+* { box-sizing: border-box; }
+
+html, body { height: 100%; margin: 0; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Cantarell, "Noto Sans", sans-serif;
+  display: grid;
+  /* minmax(0, …): a long name must not widen the column past the window */
+  grid-template-columns: minmax(0, 400px);
+  place-content: center;
+}
+
+main {
+  max-height: 100vh;
+  padding: 32px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+header { text-align: center; }
+
+.brand {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+h1 { margin: 0; font-size: 20px; font-weight: 650; }
+
+.site { margin: 6px 0 0; color: var(--muted); overflow-wrap: anywhere; }
+.site strong { color: var(--text); font-weight: 600; }
+
+#accounts {
+  list-style: none;
+  margin: 0;
+  padding: 5px; /* room for the focus ring, which overflow would clip */
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  background: var(--card);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  cursor: pointer;
+  transition: background 120ms, border-color 120ms, box-shadow 120ms;
+}
+
+.card:hover {
+  background: var(--card-hover);
+  border-color: var(--accent);
+  box-shadow: var(--shadow-hover);
+}
+
+/* The hover border, thickened: hovering a focused card adds no second line. */
+.card:focus-visible {
+  outline: 2px solid transparent; /* forced colours drop box-shadow, not outline */
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), var(--shadow-hover);
+}
+
+.avatar {
+  flex: none;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, var(--avatar-from), var(--avatar-to));
+  color: var(--avatar-text);
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: 0.02em;
+}
+
+.text { min-width: 0; display: flex; flex-direction: column; }
+
+.name, .user { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.name { font-weight: 600; }
+
+.user { font-size: 13px; color: var(--muted); }
+
+.cancel {
+  align-self: center;
+  padding: 6px 14px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.cancel:hover { color: var(--accent); }
+.cancel:focus-visible { outline: 2px solid var(--accent); }
+
+@media (prefers-reduced-motion: reduce) {
+  .card { transition: none; }
+}

@@ -207,8 +207,11 @@ func (s *Service) findCredentials(sender dbus.Sender, rpID string, allow [][]byt
 		out = []map[string]dbus.Variant{}
 		for _, a := range found {
 			out = append(out, map[string]dbus.Variant{
-				"credentialId": dbus.MakeVariant(a.CredentialID),
-				"account":      dbus.MakeVariant(a.Name),
+				"credentialId":    dbus.MakeVariant(a.CredentialID),
+				"account":         dbus.MakeVariant(a.Name),
+				"userName":        dbus.MakeVariant(a.UserName),
+				"userDisplayName": dbus.MakeVariant(a.DisplayName),
+				"rpName":          dbus.MakeVariant(a.RPName),
 			})
 		}
 		return err

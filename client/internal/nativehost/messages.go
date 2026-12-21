@@ -40,6 +40,27 @@ type Response struct {
 	Error  *Error `json:"error,omitempty"`
 }
 
+// Question asks the extension something before the answer: which account to use.
+type Question struct {
+	Choose *ChooseRequest `json:"choose"`
+}
+
+type ChooseRequest struct {
+	RPID     string          `json:"rpId"`
+	RPName   string          `json:"rpName,omitempty"`
+	Accounts []ChooseAccount `json:"accounts"`
+}
+
+type ChooseAccount struct {
+	UserName    string `json:"userName"`
+	DisplayName string `json:"displayName"`
+}
+
+// Answer is an index into Accounts, or null when the user closed the chooser.
+type Answer struct {
+	Choice *int `json:"choice"`
+}
+
 // Error is shown to the page as a DOMException, unless Fallback is set: then the
 // extension hands the request to the browser's own WebAuthn.
 type Error struct {
