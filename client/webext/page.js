@@ -29,19 +29,31 @@
     done?.(event.data.answer);
   });
 
+  // The ceremony that may show a dialog: a newer one cancels it. Wrappers such as
+  // LastPass's replay old calls together with the new one, oldest first.
+  let current;
+
   function ask(command, options, signal) {
     return new Promise((resolve, reject) => {
       const id = crypto.randomUUID();
       const post = (type, extra) => window.postMessage({ signet: type, id, ...extra }, window.origin);
-      const abort = () => {
+      const stop = (reason) => {
+        signal?.removeEventListener("abort", abort);
+        if (current === stop) current = undefined;
         waiting.delete(id);
         post("cancel");
-        reject(signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+        reject(reason);
       };
+      const abort = () => stop(signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
       if (signal?.aborted) return abort();
       signal?.addEventListener("abort", abort, { once: true });
+      if (command !== "info") {
+        current?.(new DOMException("A newer request replaced this one.", "AbortError"));
+        current = stop;
+      }
       waiting.set(id, (answer) => {
         signal?.removeEventListener("abort", abort);
+        if (current === stop) current = undefined;
         resolve(answer);
       });
       post("request", { command, options });

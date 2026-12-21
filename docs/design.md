@@ -346,7 +346,7 @@ No result tables; each test states what it shows. `authenticator/test`, `authent
 | `TestWrongRPIDFails`, `TestRejectsBadRequests` | Right ID for the wrong site finds nothing; malformed IDs are ignored; bad requests never reach the PIN check |
 | `TestRPID`, `TestBadRequests` (`nativehost`) | The RP ID and origin rules; bad requests are answered without touching the bus |
 | `TestAttackRunsNativeHost` (`client/test`) | A program that starts `signet-host` can claim any origin. The user then sees a dialog naming that site, and the PIN is still needed |
-| `run.mjs` (browser) | Forged origin, other site's RP ID, abort closes the dialog and never reaches the service, exclude list, cancel; the account chosen in the extension's window is the one signed with, and closing the window reaches no service |
+| `run.mjs` (browser) | Forged origin, other site's RP ID, abort closes the dialog and never reaches the service, a newer request replaces an older one, exclude list, cancel; the account chosen in the extension's window is the one signed with, and closing the window reaches no service |
 | `cert.mjs` (browser) | No passkeys after clicking through a certificate warning |
 
 ## Known limitations and open options

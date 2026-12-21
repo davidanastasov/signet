@@ -31,7 +31,9 @@ What the extension hooks (`client/webext/`):
 Trust along the path: the page controls `page.js` completely and gains nothing by forging messages; the origin is added
 in `background.js` from the browser's `sender.origin`. Only top-level frames of the active tab are served, for requests
 that ask the user. One `signet-host` process runs per request. Closing the port, through `AbortSignal` or closing the tab,
-ends the host, which closes the dialog. The browser verifies the extension's identity against the host manifest.
+ends the host, which closes the dialog. A new `create` or `get` closes the one still open the same way, so one page
+shows one dialog: other extensions that wrap `navigator.credentials`, such as LastPass, can replay earlier calls next to
+the new one. The browser verifies the extension's identity against the host manifest.
 
 Fallback: the host marks errors where another authenticator may help: service not running, no PIN set, blocked, no
 matching passkey, algorithm not supported, user cancelled. `page.js` then calls the browser's original function, unless the
