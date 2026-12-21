@@ -356,6 +356,29 @@ No result tables; each test states what it shows. `authenticator/test`, `authent
 | `run.mjs` (browser) | Forged origin, other site's RP ID, abort closes the dialog and never reaches the service, a newer request replaces an older one, exclude list, cancel; the account chosen in the extension's window is the one signed with, and closing the window reaches no service |
 | `cert.mjs` (browser) | No passkeys after clicking through a certificate warning |
 
+## Hardening the TPM
+
+Code: `authenticator/internal/tpm/facts.go`, `client/internal/tpmcheck`.
+
+`signet tpm` checks what Signet's protection depends on and prints a fix for each problem. It runs as the user, who
+cannot open the TPM, so the service reads the facts for it (`GetTPMConfig`) with `TPM2_GetCapability`, which needs no
+authorization and changes nothing. Anyone who can open the TPM can read the same, so any caller may ask. The command
+changes nothing either: its fixes are `tpm2-tools` commands for an administrator. It exits with 1 if a check fails.
+
+- **Lockout password: FAIL if empty.** Without it, root resets the lockout and guesses without limit (below), and can
+  clear the TPM. The fix is `tpm2_changeauth -c lockout` with a long random password kept off the machine. If it is
+  lost, only the firmware setup can clear the TPM, which destroys every key in it.
+- **Owner password: FAIL if set.** Signet derives its SRK and defines epoch counters under the owner hierarchy with the
+  empty password, so with one set it cannot set PINs or make passkeys.
+- **Lockout settings: FAIL if the interval is 0 or the maximum is 0; warn past 32 tries or under 1 h.** An interval of 0
+  turns dictionary-attack protection off: wrong tries are never counted. A maximum of 0 keeps the TPM in lockout, so no
+  PIN works (both checked on swtpm). The thresholds leave a guesser who bypasses Signet's own limit (root) about 114
+  years for a 6-digit PIN.
+- **Info only:** manufacturer, firmware and spec version; the lockout recovery time; the failures counted now (warn
+  when in lockout); `disableClear`; whether the platform hierarchy is enabled. The TPM does not report when it will next
+  forgive a failure, only the interval, which runs while it is powered.
+- **Commands: FAIL if any that Signet sends is missing.**
+
 ## Known limitations and open options
 
 Each was checked against the code and tests.
@@ -378,7 +401,7 @@ Each was checked against the code and tests.
   boots their own system from a USB stick (full-disk encryption helps). Signet does not set the lockout password: it is a
   permanent change to the TPM, other tools that reset the lockout then need it, and if it is lost only the firmware can
   clear the TPM, which loses every passkey. A root-only command that sets a random one and prints it once is an open
-  option. Check a machine with `tpm2_getcap properties-variable | grep -i lockoutAuthSet`.
+  option. `signet tpm` checks it (see [Hardening the TPM](#hardening-the-tpm)).
 - **One user can lock the TPM for everyone.** The first 8 wrong PINs reach the TPM. On a TPM that allows fewer tries
   (the software TPM allows 3; hardware TPMs differ), or one partly used up, one user can lock it. It lifts by itself after
   the TPM's recovery time. Anything else that uses TPM PINs on the machine is locked too.

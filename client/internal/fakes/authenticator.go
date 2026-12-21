@@ -81,7 +81,7 @@ func (a *Authenticator) methods() map[string]any {
 		"GetInfo": a.getInfo, "FindCredentials": a.find, "MakeCredential": a.make,
 		"GetAssertion": a.assert, "SetPIN": a.setPIN, "ChangePIN": a.changePIN,
 		"ListCredentials": a.list, "Unblock": a.unblock, "DeleteCredential": a.delete,
-		"Reset": a.reset,
+		"Reset": a.reset, "GetTPMConfig": a.getTPMConfig,
 	}
 }
 
@@ -129,6 +129,25 @@ func (a *Authenticator) getInfo() (map[string]dbus.Variant, *dbus.Error) {
 		"triesLeft":  dbus.MakeVariant(uint32(max(maxFailures-a.failures, 0))), //nolint:gosec // 0 to 8
 		"algorithms": dbus.MakeVariant([]int64{-7}),
 		"lockValid":  dbus.MakeVariant(!a.broken),
+	}, nil
+}
+
+// getTPMConfig reports a TPM set up as Signet recommends.
+func (a *Authenticator) getTPMConfig() (map[string]dbus.Variant, *dbus.Error) {
+	return map[string]dbus.Variant{
+		"manufacturer":    dbus.MakeVariant("FAKE"),
+		"firmwareVersion": dbus.MakeVariant(uint64(1) << 48),
+		"specRevision":    dbus.MakeVariant(uint32(159)),
+		"ownerAuthSet":    dbus.MakeVariant(false),
+		"lockoutAuthSet":  dbus.MakeVariant(true),
+		"disableClear":    dbus.MakeVariant(false),
+		"inLockout":       dbus.MakeVariant(false),
+		"platformEnabled": dbus.MakeVariant(true),
+		"lockoutCounter":  dbus.MakeVariant(uint32(0)),
+		"maxAuthFail":     dbus.MakeVariant(uint32(32)),
+		"lockoutInterval": dbus.MakeVariant(uint32(7200)),
+		"lockoutRecovery": dbus.MakeVariant(uint32(86400)),
+		"missingCommands": dbus.MakeVariant([]string{}),
 	}, nil
 }
 

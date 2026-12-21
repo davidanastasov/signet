@@ -66,6 +66,7 @@ Requests and answers are `a{sv}` dictionaries:
 | Method | In (`*` required) | Out |
 | --- | --- | --- |
 | `GetInfo` | | `aaguid`, `algorithms`, `pinSet`, `blocked`, `triesLeft`, `residentKey`, `userVerification`, `lockValid` (false: the PIN lock can never be used again) |
+| `GetTPMConfig` | | `manufacturer`, `firmwareVersion` (`t`), `specRevision` (times 100), `ownerAuthSet`, `lockoutAuthSet`, `disableClear`, `inLockout`, `platformEnabled`, `lockoutCounter`, `maxAuthFail`, `lockoutInterval` and `lockoutRecovery` (seconds), `missingCommands` (`as`) |
 | `FindCredentials` | `rpId`, `allowList` (`aay`, empty means any) | per match `credentialId`, `account`, and as registered `userName`, `userDisplayName`, `rpName` (empty when unknown) |
 | `MakeCredential` | `rpId*`, `clientDataHash*` (32 bytes), `userId*` (1 to 64 bytes), `algorithms*` (must include -7), `rpName`, `userName`, `userDisplayName`, `residentKey`, `excludeList`; then the PIN pipe | `credentialId`, `authData`, `attestationObject`, `publicKey` (SPKI DER) |
 | `GetAssertion` | `rpId*`, `clientDataHash*`, `credentialId*`; then the PIN pipe | `credentialId`, `authData`, `signature` (ASN.1 DER ECDSA), `userHandle` (resident only) |

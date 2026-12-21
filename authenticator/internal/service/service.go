@@ -63,6 +63,7 @@ func (s *Service) Serve(conn *dbus.Conn) error {
 func (s *Service) methods() map[string]any {
 	return map[string]any{
 		"GetInfo":          s.getInfo,
+		"GetTPMConfig":     s.getTPMConfig,
 		"FindCredentials":  s.findCredentials,
 		"MakeCredential":   s.makeCredential,
 		"GetAssertion":     s.getAssertion,
@@ -205,6 +206,36 @@ func (s *Service) getInfo(sender dbus.Sender) (out map[string]dbus.Variant, derr
 		return nil
 	})
 	return out, derr
+}
+
+// getTPMConfig reports how the TPM is set up. It reads nothing of any user, and
+// anyone who can open the TPM could read the same, so any caller may ask.
+func (s *Service) getTPMConfig() (map[string]dbus.Variant, *dbus.Error) {
+	s.mu.Lock()
+	defer func() {
+		s.last = time.Now()
+		s.mu.Unlock()
+	}()
+	f, err := s.tpm.Facts()
+	if err != nil {
+		slog.Warn("failed", "method", "GetTPMConfig", "error", err)
+		return nil, dbusError(err)
+	}
+	return map[string]dbus.Variant{
+		"manufacturer":    dbus.MakeVariant(f.Manufacturer),
+		"firmwareVersion": dbus.MakeVariant(f.FirmwareVersion),
+		"specRevision":    dbus.MakeVariant(f.SpecRevision),
+		"ownerAuthSet":    dbus.MakeVariant(f.OwnerAuthSet),
+		"lockoutAuthSet":  dbus.MakeVariant(f.LockoutAuthSet),
+		"disableClear":    dbus.MakeVariant(f.DisableClear),
+		"inLockout":       dbus.MakeVariant(f.InLockout),
+		"platformEnabled": dbus.MakeVariant(f.PlatformEnabled),
+		"lockoutCounter":  dbus.MakeVariant(f.Lockout.Failed),
+		"maxAuthFail":     dbus.MakeVariant(f.Lockout.Max),
+		"lockoutInterval": dbus.MakeVariant(f.LockoutInterval),
+		"lockoutRecovery": dbus.MakeVariant(f.LockoutRecovery),
+		"missingCommands": dbus.MakeVariant(append([]string{}, f.Missing...)),
+	}, nil
 }
 
 func (s *Service) findCredentials(sender dbus.Sender, rpID string, allow [][]byte) (out []map[string]dbus.Variant, derr *dbus.Error) {

@@ -29,7 +29,8 @@ Then load the extension:
 `signet status` shows the PIN state and `signet list` shows your passkeys.
 
 Anyone who can open the TPM device directly gets around the service's checks. For the protection to hold, the
-logged-in user must not have that access: see [Machine setup](docs/overview.md#machine-setup).
+logged-in user must not have that access: see [Machine setup](docs/overview.md#machine-setup). Run `signet tpm` to check
+the TPM itself: without a lockout password, root can guess PINs without limit.
 
 ## Programs
 
@@ -44,6 +45,7 @@ logged-in user must not have that access: see [Machine setup](docs/overview.md#m
 | Command | What it does | Needs |
 | --- | --- | --- |
 | `signet status` | Shows whether a PIN is set, whether it is blocked, and the attempts left | user |
+| `signet tpm` | Checks how the TPM is set up (lockout and owner passwords, lockout settings) and prints a fix for each problem; exits with 1 if a check fails | user |
 | `signet pin set` | Sets your PIN (once, before the first passkey) | user |
 | `signet pin change` | Changes your PIN; your passkeys keep working, and an old copy of the files with the old PIN no longer does | user |
 | `signet list` | Lists your passkeys: date, site, account, credential ID | user |

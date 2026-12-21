@@ -19,6 +19,7 @@ import (
 	"davidanastasov.com/signet/dbusapi/dbustest"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/godbus/dbus/v5"
+	"github.com/google/go-tpm/tpm2"
 
 	"davidanastasov.com/signet/authenticator/internal/tpmtest"
 	"davidanastasov.com/signet/authenticator/internal/verify"
@@ -249,6 +250,22 @@ func TestDBusUserLimit(t *testing.T) {
 	}
 	wantError(t, d.call("MakeCredential", &out, []any{makeRequest()}, pin), "Blocked")
 	wantError(t, d.call("Unblock", nil, []any{uint32(os.Getuid())}), "AccessDenied") //nolint:gosec // uids fit
+}
+
+func TestDBusGetTPMConfig(t *testing.T) {
+	d := deploy(t)
+	d.sw.SetLockout(t, 32, 7200, 86400)
+	d.sw.SetAuth(t, tpm2.TPMRHLockout, []byte("lockout"))
+	f, err := d.client.TPMConfig(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !f.LockoutAuthSet || f.OwnerAuthSet || f.MaxAuthFail != 32 || f.LockoutInterval != 7200 || f.LockoutRecovery != 86400 {
+		t.Errorf("facts: %+v", f)
+	}
+	if f.Manufacturer == "" || len(f.MissingCommands) != 0 {
+		t.Errorf("facts: %+v", f)
+	}
 }
 
 func TestDBusExitsWhenIdle(t *testing.T) {
