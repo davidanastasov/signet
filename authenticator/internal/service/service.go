@@ -166,7 +166,7 @@ func dbusError(err error) *dbus.Error {
 		}
 	}
 	if errors.Is(err, tpm.ErrLockInvalid) { // nothing the user can do but ask for a reset
-		return dbus.NewError(dbusapi.ErrorPrefix+"LockInvalid", []any{tpm.ErrLockInvalid.Error() + ": an administrator must run signet reset"})
+		return dbus.NewError(dbusapi.ErrorPrefix+"LockInvalid", []any{tpm.ErrLockInvalid.Error() + ": an administrator must run signet user reset"})
 	}
 	if errors.Is(err, errNotRoot) {
 		return dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", []any{err.Error()})

@@ -104,24 +104,24 @@ func TestCLI(t *testing.T) {
 		}
 		return string(out)
 	}
-	created := cli("create", "-rk", rpID, "alice")
+	created := cli("passkey", "create", rpID, "alice", "--discoverable")
 	m := regexp.MustCompile(`id: +(\S+)\npubkey: +(\S+)`).FindStringSubmatch(created)
 	if m == nil {
 		t.Fatalf("create: %s", created)
 	}
-	if out := cli("sign", rpID, m[1], m[2]); !strings.Contains(out, "signature verifies") {
+	if out := cli("passkey", "sign", rpID, m[1], m[2]); !strings.Contains(out, "signature verifies") {
 		t.Fatalf("sign: %s", out)
 	}
-	if out := cli("list"); !strings.Contains(out, rpID+"  alice") {
+	if out := cli("passkey", "list"); !strings.Contains(out, rpID+"  alice") {
 		t.Fatalf("list: %s", out)
 	}
-	if out := cli("status"); !strings.Contains(out, "PIN set:            true") {
+	if out := cli("status"); !strings.Contains(out, "PIN       ok    set, 8 wrong PINs left\nPasskeys  info  1\nTPM       ok    set up safely\n") {
 		t.Fatalf("status: %s", out)
 	}
-	if out := cli("delete", m[1]); !strings.Contains(out, "deleted: "+rpID+"  alice") {
+	if out := cli("passkey", "delete", m[1]); !strings.Contains(out, "deleted: "+rpID+"  alice") {
 		t.Fatalf("delete: %s", out)
 	}
-	if out := cli("list"); strings.Contains(out, rpID) {
+	if out := cli("passkey", "list"); strings.Contains(out, rpID) {
 		t.Fatalf("list after delete: %s", out)
 	}
 }
@@ -139,15 +139,21 @@ func TestCLIInvalidLock(t *testing.T) {
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
-	const hint = "an administrator must run: sudo signet reset "
-	if out, err := cli("status"); err != nil || !strings.Contains(out, "PIN lock:           invalid") || !strings.Contains(out, hint) {
+	const hint = "sudo signet user reset "
+	if out, err := cli("status"); err != nil || !strings.Contains(out, "no longer valid") || !strings.Contains(out, hint) {
 		t.Fatalf("status: %v\n%s", err, out)
 	}
-	if out, err := cli("sign", rpID); err == nil || !strings.Contains(out, hint) {
+	if out, err := cli("passkey", "sign", rpID); err == nil || !strings.Contains(out, hint) {
 		t.Fatalf("sign: %v\n%s", err, out)
 	}
-	if out, err := cli("list"); err != nil {
+	if out, err := cli("passkey", "list"); err != nil {
 		t.Fatalf("list: %v\n%s", err, out)
+	}
+	if out, err := cli(); err != nil || !strings.HasPrefix(out, "Usage: signet") {
+		t.Fatalf("no arguments: %v\n%s", err, out)
+	}
+	if out, err := cli("list"); err == nil || !strings.Contains(out, "Usage: signet") {
+		t.Fatalf("old command: %v\n%s", err, out)
 	}
 }
 

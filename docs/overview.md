@@ -146,4 +146,4 @@ and run `signet pin set`.
   [Hardening the TPM](design.md#hardening-the-tpm).
 - A graphical pinentry (`pinentry-gnome3`, `pinentry-qt` or `pinentry-gtk`) in the user's session.
 - Never run `tpm2_clear` on a machine with Signet passkeys: every key is lost. Signet writes no persistent handles; it
-  defines one NV counter per user (the epoch counter, in 0x01A00000–0x01A0FFFF) and deletes it on `signet reset`.
+  defines one NV counter per user (the epoch counter, in 0x01A00000–0x01A0FFFF) and deletes it on `signet user reset`.

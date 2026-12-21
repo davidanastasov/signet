@@ -106,7 +106,7 @@ defined again, its first increment starts above every counter the TPM has delete
   reads E without the PIN, and every call that needs the lock runs it first: `FindCredentials` fails with `LockInvalid`
   before any account is offered or PIN asked for, and no attempt or signature counter is spent. `GetInfo` keeps
   answering, with `lockValid` false, and `ListCredentials` still lists the passkeys. The native host hands the request
-  back to the browser (fallback); the CLI names the fix, `sudo signet reset USER`, which deletes E if it is still the
+  back to the browser (fallback); the CLI names the fix, `sudo signet user reset USER`, which deletes E if it is still the
   user's and the folder, so a new PIN can be set (`TestInvalidLock` in `internal/service` and `internal/verify`).
 - Root without the PIN, with the owner password empty, can only delete E, define it again or increment it, which loses
   the user's passkeys and never opens them (`TestAttackRecreateEpoch`, `TestAttackIncrementOnlyDestroys`). Defined again
@@ -117,7 +117,7 @@ defined again, its first increment starts above every counter the TPM has delete
   denial of service means a new E per user whose policy is `PolicyCommandCode(NV_Increment)` + `PolicySecret(A)`, so
   that users still change their own PIN without the owner password. Passkeys name only A, so the migration keeps them:
   define the new E, move A to a parent of the new E with the PIN, delete the old E.
-- **Reset** (`Reset(uid)`, `sudo signet reset USER`): deletes E, only if its name is the one the lock names, and the
+- **Reset** (`Reset(uid)`, `sudo signet user reset USER`): deletes E, only if its name is the one the lock names, and the
   user's folder. A forgotten PIN means a reset and a new setup, as with a hardware security key.
 
 Two limits exist: the TPM's lockout, shared by the whole machine (disk unlocking with a TPM PIN uses it too), and the
@@ -128,7 +128,7 @@ per-user limit below.
 Any program of a user can send PIN guesses to the service without a dialog. The TPM's lockout still applies but is
 shared. So the service counts wrong PINs in a row per user in that user's `passkeys.json` (`MaxFailures = 8`, as on FIDO
 security keys) and refuses with `Blocked` before touching the TPM. A right PIN resets the count. Only root unblocks
-(`signet unblock USER`, D-Bus `Unblock`). The user cannot edit the count: the file is not theirs. `GetInfo` reports
+(`signet user unblock USER`, D-Bus `Unblock`). The user cannot edit the count: the file is not theirs. `GetInfo` reports
 `triesLeft` as the smaller of the user's remaining allowance and the TPM's, so a dialog can say "3 attempts left". A
 dialog asks at most 3 times per request, and an empty PIN is never sent.
 
@@ -427,9 +427,9 @@ Each was checked against the code and tests.
 - **Chromium certificate check** probes a second connection (above).
 - **Memory.** Go cannot wipe strings. Mitigations: `PR_SET_DUMPABLE=0` (in `signetd`, `signet`, `signet-host`), no swap, no
   core dumps, exit when idle. Root can read everything.
-- **Deleting** a passkey (`DeleteCredential`, `signet delete`) takes the PIN, so a program running as the user cannot
+- **Deleting** a passkey (`DeleteCredential`, `signet passkey delete`) takes the PIN, so a program running as the user cannot
   quietly delete passkeys. It removes the local copy only: sites are not told (no Signal API).
-- **Recovery.** Losing the TPM, or forgetting the PIN, loses every passkey. Root runs `sudo signet reset USER`, which
+- **Recovery.** Losing the TPM, or forgetting the PIN, loses every passkey. Root runs `sudo signet user reset USER`, which
   deletes the user's epoch counter and folder; removing the folder by hand would leave the counter on the TPM. Each site
   needs a second way to sign in.
 - **Coverage.** No iframes, no autofill (conditional mediation), no related origins, no fingerprint or face, no

@@ -12,7 +12,6 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"os/signal"
@@ -30,16 +29,23 @@ import (
 	"davidanastasov.com/signet/client/internal/tpmcheck"
 )
 
-const usage = `usage:
-  signet status                      PIN state
-  signet tpm                         check how the TPM is set up; exits 1 if a check fails
-  signet pin set|change              set or change the PIN
-  signet list                        your passkeys
-  signet create [-rk] RPID USER      create a credential
-  signet sign RPID [ID [PUBKEY]]     sign in, and check the signature
-  signet delete ID                   delete a passkey (ID from signet list)
-  signet unblock USER                (root) allow PIN entry again after too many wrong PINs
-  signet reset USER                  (root) delete the PIN and every passkey of USER
+const usage = `Usage: signet <command>
+
+  status                       show your PIN, passkeys and the TPM at a glance
+
+  pin set                      set your PIN
+  pin change                   change your PIN
+
+  passkey list                 list your passkeys
+  passkey create <site> <account> [--discoverable]
+                               create a passkey by hand, for a site like example.com
+  passkey sign <site> [<id>]   sign in by hand and check the signature
+  passkey delete <id>          delete a passkey; <id> comes from passkey list
+
+  user unblock <user>          allow a user to enter their PIN again after too many wrong tries   (sudo)
+  user reset <user>            delete a user's PIN and all their passkeys                         (sudo)
+
+  tpm                          check that the TPM is set up safely
 `
 
 func main() {
@@ -61,9 +67,9 @@ type app struct {
 func (a *app) dialogs() (prompt.Pinentry, error) { return prompt.FindPinentry() }
 
 func run(ctx context.Context, args []string) error {
-	if len(args) == 0 {
-		fmt.Fprint(os.Stderr, usage)
-		return errors.New("no command given")
+	if len(args) == 0 || slices.Contains([]string{"help", "-h", "--help"}, args[0]) {
+		fmt.Print(usage)
+		return nil
 	}
 	// The PIN passes through this process.
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
@@ -76,40 +82,48 @@ func run(ctx context.Context, args []string) error {
 	a := &app{dbusapi.NewClient(conn)}
 	defer func() { _ = a.c.Close() }()
 
-	switch args[0] {
-	case "status":
+	switch n := len(args); args[0] + " " + arg(args, 1) {
+	case "status ":
 		return a.status(ctx)
-	case "tpm":
-		if len(args) == 1 {
-			return a.tpm(ctx)
-		}
-	case "pin":
-		if len(args) == 2 {
+	case "tpm ":
+		return a.tpm(ctx)
+	case "pin set", "pin change":
+		if n == 2 {
 			return a.pin(ctx, args[1])
 		}
-	case "list":
-		return a.list(ctx)
-	case "create":
-		return a.create(ctx, args[1:])
-	case "sign":
-		if len(args) >= 2 && len(args) <= 4 {
-			return a.sign(ctx, args[1:])
+	case "passkey list":
+		if n == 2 {
+			return a.list(ctx)
 		}
-	case "delete":
-		if len(args) == 2 {
-			return a.delete(ctx, args[1])
+	case "passkey delete":
+		if n == 3 {
+			return a.delete(ctx, args[2])
 		}
-	case "unblock":
-		if len(args) == 2 {
-			return a.unblock(ctx, args[1])
+	case "passkey create":
+		return a.create(ctx, args[2:])
+	case "passkey sign":
+		if n >= 3 && n <= 5 {
+			return a.sign(ctx, args[2:])
 		}
-	case "reset":
-		if len(args) == 2 {
-			return a.reset(ctx, args[1])
+	case "user unblock":
+		if n == 3 {
+			return a.unblock(ctx, args[2])
+		}
+	case "user reset":
+		if n == 3 {
+			return a.reset(ctx, args[2])
 		}
 	}
 	fmt.Fprint(os.Stderr, usage)
 	return errors.New("bad arguments")
+}
+
+// arg is args[i], or "" past the end.
+func arg(args []string, i int) string {
+	if i < len(args) {
+		return args[i]
+	}
+	return ""
 }
 
 func (a *app) status(ctx context.Context) error {
@@ -117,22 +131,57 @@ func (a *app) status(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("PIN set:            %v\n", info.PINSet)
-	fmt.Printf("blocked:            %v\n", info.Blocked)
-	fmt.Printf("wrong PINs allowed: %v\n", info.TriesLeft)
-	if !info.LockValid {
-		fmt.Printf("PIN lock:           invalid: %s\n", lockHint())
+	pin := tpmcheck.Finding{Name: "PIN", Result: tpmcheck.OK, Value: fmt.Sprintf("set, %d wrong PINs left", info.TriesLeft)}
+	switch {
+	case !info.LockValid:
+		pin = tpmcheck.Finding{Name: "PIN", Result: tpmcheck.Fail, Value: "no longer valid",
+			Why: "Your passkeys cannot be used.", Fix: "sudo signet user reset " + userName()}
+	case !info.PINSet:
+		pin = tpmcheck.Finding{Name: "PIN", Result: tpmcheck.Warn, Value: "not set", Fix: "signet pin set"}
+	case info.Blocked:
+		pin = tpmcheck.Finding{Name: "PIN", Result: tpmcheck.Fail, Value: "blocked after too many wrong PINs",
+			Fix: "sudo signet user unblock " + userName()}
 	}
+	list, err := a.c.List(ctx)
+	if err != nil {
+		return err
+	}
+	f, err := a.c.TPMConfig(ctx)
+	if err != nil {
+		return err
+	}
+	tpm := tpmcheck.Finding{Name: "TPM", Result: tpmcheck.OK, Value: "set up safely"}
+	switch fails, warns := tpmcheck.Count(tpmcheck.Check(f)); {
+	case fails > 0:
+		tpm = tpmcheck.Finding{Name: "TPM", Result: tpmcheck.Fail, Value: fmt.Sprintf("%d failed checks", fails), Fix: "signet tpm"}
+	case warns > 0:
+		tpm = tpmcheck.Finding{Name: "TPM", Result: tpmcheck.Warn, Value: fmt.Sprintf("%d warnings", warns), Fix: "signet tpm"}
+	}
+	tpmcheck.Rows(os.Stdout, []tpmcheck.Finding{
+		pin,
+		{Name: "Passkeys", Result: tpmcheck.Info, Value: strconv.Itoa(len(list))},
+		tpm,
+	}, colorful())
 	return nil
+}
+
+// userName is the caller's login name, for commands an administrator runs for them.
+func userName() string {
+	if u, err := user.Current(); err == nil {
+		return u.Username
+	}
+	return "USER"
+}
+
+// colorful reports whether to color the output: on a terminal, unless NO_COLOR is set.
+func colorful() bool {
+	_, err := unix.IoctlGetTermios(int(os.Stdout.Fd()), unix.TCGETS) //nolint:gosec // descriptors fit
+	return err == nil && os.Getenv("NO_COLOR") == ""
 }
 
 // lockHint tells a user whose PIN lock can never be used again how to start over.
 func lockHint() string {
-	name := "USER"
-	if u, err := user.Current(); err == nil {
-		name = u.Username
-	}
-	return "the PIN lock is no longer valid and your passkeys cannot be used; an administrator must run: sudo signet reset " + name
+	return "the PIN lock is no longer valid and your passkeys cannot be used; an administrator must run: sudo signet user reset " + userName()
 }
 
 func (a *app) tpm(ctx context.Context) error {
@@ -140,9 +189,7 @@ func (a *app) tpm(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = unix.IoctlGetTermios(int(os.Stdout.Fd()), unix.TCGETS) //nolint:gosec // descriptors fit
-	color := err == nil && os.Getenv("NO_COLOR") == ""
-	if tpmcheck.Print(os.Stdout, tpmcheck.Check(f), color) {
+	if tpmcheck.Print(os.Stdout, tpmcheck.Check(f), colorful()) {
 		return errors.New("a TPM check failed")
 	}
 	return nil
@@ -171,7 +218,7 @@ func (a *app) pin(ctx context.Context, what string) error {
 		}
 		return a.c.ChangePIN(ctx, old, pin)
 	}
-	return errors.New("use: pin set or pin change")
+	return nil
 }
 
 func (a *app) list(ctx context.Context) error {
@@ -205,7 +252,7 @@ func (a *app) delete(ctx context.Context, arg string) error {
 	}
 	i := slices.IndexFunc(list, func(c dbusapi.Credential) bool { return bytes.Equal(c.CredentialID, id) })
 	if i < 0 {
-		return errors.New("no passkey with this ID; see signet list")
+		return errors.New("no passkey with this ID; see signet passkey list")
 	}
 	dialogs, err := a.dialogs()
 	if err != nil {
@@ -222,24 +269,21 @@ func (a *app) delete(ctx context.Context, arg string) error {
 }
 
 func (a *app) create(ctx context.Context, args []string) error {
-	flags := flag.NewFlagSet("create", flag.ContinueOnError)
-	resident := flags.Bool("rk", false, "store as a resident credential")
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	if flags.NArg() != 2 {
-		return errors.New("use: create [-rk] RPID USER")
+	resident := slices.Contains(args, "--discoverable")
+	args = slices.DeleteFunc(args, func(s string) bool { return s == "--discoverable" })
+	if len(args) != 2 {
+		return errors.New("use: signet passkey create <site> <account> [--discoverable]")
 	}
 	dialogs, err := a.dialogs()
 	if err != nil {
 		return err
 	}
 	request := dbusapi.MakeCredentialRequest{
-		RPID: flags.Arg(0), ClientDataHash: make([]byte, 32), UserID: []byte(flags.Arg(1)), UserName: flags.Arg(1),
-		ResidentKey: *resident, Algorithms: []int64{-7}, // ES256
+		RPID: args[0], ClientDataHash: make([]byte, 32), UserID: []byte(args[1]), UserName: args[1],
+		ResidentKey: resident, Algorithms: []int64{-7}, // ES256
 	}
 	var reg *dbusapi.Registration
-	err = prompt.Verify(ctx, dialogs, prompt.Ceremony{Register: true, RPID: flags.Arg(0), Account: flags.Arg(1)}, func(pin string) (err error) {
+	err = prompt.Verify(ctx, dialogs, prompt.Ceremony{Register: true, RPID: args[0], Account: args[1]}, func(pin string) (err error) {
 		reg, err = a.c.MakeCredential(ctx, request, pin)
 		return err
 	})

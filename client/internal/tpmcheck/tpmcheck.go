@@ -133,31 +133,25 @@ const (
 
 var colors = map[Result]string{OK: "\x1b[32m", Info: dim, Warn: "\x1b[33m", Fail: "\x1b[1;31m"}
 
-// Print writes the findings, in color if asked, and reports whether any failed.
+// Print writes the findings and a summary, in color if asked, and reports
+// whether any failed.
 func Print(w io.Writer, findings []Finding, color bool) (failed bool) {
-	paint := func(c, s string) string {
-		if !color {
-			return s
-		}
-		return c + s + reset
+	Rows(w, findings, color)
+	fails, warns := Count(findings)
+	switch {
+	case fails > 0:
+		_, _ = fmt.Fprintf(w, "\n%s\n", paint(color, colors[Fail], fmt.Sprintf("%d failed, %s", fails, plural(warns, "warning"))))
+	case warns > 0:
+		_, _ = fmt.Fprintf(w, "\n%s\n", paint(color, colors[Warn], plural(warns, "warning")))
+	default:
+		_, _ = fmt.Fprintf(w, "\n%s\n", paint(color, colors[OK], "all checks passed"))
 	}
-	width := 0
+	return fails > 0
+}
+
+// Count counts the failed and warned findings.
+func Count(findings []Finding) (fails, warns int) {
 	for _, f := range findings {
-		width = max(width, len(f.Name))
-	}
-	indent := strings.Repeat(" ", width+2+4+2)
-	var fails, warns int
-	for _, f := range findings {
-		_, _ = fmt.Fprintf(w, "%-*s  %s  %s\n", width, f.Name, paint(colors[f.Result], fmt.Sprintf("%-4s", f.Result)), f.Value)
-		for _, line := range wrap(f.Why, 72) {
-			_, _ = fmt.Fprintf(w, "%s%s\n", indent, line)
-		}
-		if f.Fix != "" {
-			_, _ = fmt.Fprintf(w, "%s%s %s\n", indent, paint(cyan, "fix:"), f.Fix)
-		}
-		for _, line := range wrap(f.Note, 72) {
-			_, _ = fmt.Fprintf(w, "%s     %s\n", indent, paint(dim, line))
-		}
 		switch f.Result {
 		case Fail:
 			fails++
@@ -165,15 +159,35 @@ func Print(w io.Writer, findings []Finding, color bool) (failed bool) {
 			warns++
 		}
 	}
-	switch {
-	case fails > 0:
-		_, _ = fmt.Fprintf(w, "\n%s\n", paint(colors[Fail], fmt.Sprintf("%d failed, %s", fails, plural(warns, "warning"))))
-	case warns > 0:
-		_, _ = fmt.Fprintf(w, "\n%s\n", paint(colors[Warn], plural(warns, "warning")))
-	default:
-		_, _ = fmt.Fprintf(w, "\n%s\n", paint(colors[OK], "all checks passed"))
+	return fails, warns
+}
+
+// Rows writes the findings as aligned rows, in color if asked.
+func Rows(w io.Writer, findings []Finding, color bool) {
+	width := 0
+	for _, f := range findings {
+		width = max(width, len(f.Name))
 	}
-	return fails > 0
+	indent := strings.Repeat(" ", width+2+4+2)
+	for _, f := range findings {
+		_, _ = fmt.Fprintf(w, "%-*s  %s  %s\n", width, f.Name, paint(color, colors[f.Result], fmt.Sprintf("%-4s", f.Result)), f.Value)
+		for _, line := range wrap(f.Why, 72) {
+			_, _ = fmt.Fprintf(w, "%s%s\n", indent, line)
+		}
+		if f.Fix != "" {
+			_, _ = fmt.Fprintf(w, "%s%s %s\n", indent, paint(color, cyan, "fix:"), f.Fix)
+		}
+		for _, line := range wrap(f.Note, 72) {
+			_, _ = fmt.Fprintf(w, "%s     %s\n", indent, paint(color, dim, line))
+		}
+	}
+}
+
+func paint(color bool, c, s string) string {
+	if !color {
+		return s
+	}
+	return c + s + reset
 }
 
 // wrap breaks text into lines of at most width bytes, at spaces.

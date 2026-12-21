@@ -26,7 +26,7 @@ Then load the extension:
 - **Firefox:** open `about:debugging`, choose "This Firefox", then "Load Temporary Add-on" and select
   `client/build/webext/firefox/manifest.json`. A temporary add-on lasts until Firefox restarts.
 
-`signet status` shows the PIN state and `signet list` shows your passkeys.
+`signet status` shows your PIN, your passkey count and the TPM's state at a glance; `signet passkey list` lists your passkeys.
 
 Anyone who can open the TPM device directly gets around the service's checks. For the protection to hold, the
 logged-in user must not have that access: see [Machine setup](docs/overview.md#machine-setup). Run `signet tpm` to check
@@ -40,20 +40,20 @@ the TPM itself: without a lockout password, root can guess PINs without limit.
 | `signet-host` | The native messaging host: carries requests between the extension and the service, shows the PIN dialog | The browser |
 | `signet` | The command line tool | You |
 
-`signet` commands. All of them run as your own user except `unblock` and `reset`:
+`signet` commands. All of them run as your own user except `user unblock` and `user reset`:
 
 | Command | What it does | Needs |
 | --- | --- | --- |
-| `signet status` | Shows whether a PIN is set, whether it is blocked, and the attempts left | user |
-| `signet tpm` | Checks how the TPM is set up (lockout and owner passwords, lockout settings) and prints a fix for each problem; exits with 1 if a check fails | user |
+| `signet status` | Shows your PIN (set, blocked, wrong PINs left), how many passkeys you have, and whether the TPM is set up safely | user |
 | `signet pin set` | Sets your PIN (once, before the first passkey) | user |
 | `signet pin change` | Changes your PIN; your passkeys keep working, and an old copy of the files with the old PIN no longer does | user |
-| `signet list` | Lists your passkeys: date, site, account, credential ID | user |
-| `signet create [-rk] RPID USER` | Creates a test credential for a site ID (`-rk`: discoverable) | user |
-| `signet sign RPID [ID [PUBKEY]]` | Signs in with a test credential and checks the signature | user |
-| `signet delete ID` | Deletes one of your passkeys (ID from `signet list`); asks for the PIN. The site keeps its copy of the public key | user |
-| `sudo signet unblock USER` | Allows PIN entry again for USER (a name or user ID) after 8 wrong PINs in a row | root |
-| `sudo signet reset USER` | Deletes the PIN and every passkey of USER, after a forgotten PIN. Asks for confirmation | root |
+| `signet passkey list` | Lists your passkeys: date, site, account, credential ID | user |
+| `signet passkey create <site> <account> [--discoverable]` | Creates a passkey by hand, for testing | user |
+| `signet passkey sign <site> [<id>]` | Signs in by hand and checks the signature | user |
+| `signet passkey delete <id>` | Deletes one of your passkeys (`<id>` from `signet passkey list`); asks for the PIN. The site keeps its copy of the public key | user |
+| `sudo signet user unblock <user>` | Allows PIN entry again for the user (a name or user ID) after 8 wrong PINs in a row | root |
+| `sudo signet user reset <user>` | Deletes the user's PIN and every passkey, after a forgotten PIN. Asks for confirmation | root |
+| `signet tpm` | Checks how the TPM is set up (lockout and owner passwords, lockout settings) and prints a fix for each problem; exits with 1 if a check fails | user |
 
 Each user has their own PIN and passkeys; one user cannot see or use another's. Of the make targets, `make install`
 asks for sudo, and `make build` and `make -C client install-host` run as your user.

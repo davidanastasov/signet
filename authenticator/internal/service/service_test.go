@@ -308,7 +308,7 @@ func TestInvalidLock(t *testing.T) {
 	}
 	_, derr = s.findCredentials(alice, "example.com", nil)
 	wantName(t, derr, "LockInvalid")
-	if msg := derr.Error(); !strings.Contains(msg, "signet reset") {
+	if msg := derr.Error(); !strings.Contains(msg, "signet user reset") {
 		t.Fatalf("message gives no way out: %q", msg)
 	}
 	req := map[string]dbus.Variant{
