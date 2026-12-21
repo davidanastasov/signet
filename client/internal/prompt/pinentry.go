@@ -13,7 +13,7 @@ import (
 	"unicode"
 )
 
-// ErrCancelled means the user closed the dialog or said no.
+// ErrCancelled means the user closed or cancelled the dialog.
 var ErrCancelled = errors.New("cancelled by the user")
 
 // Pinentry is a dialog program speaking the Assuan protocol, as used by GnuPG.
@@ -61,7 +61,6 @@ type Dialog struct {
 	Description string
 	Error       string
 	OK          string
-	NotOK       string // if set, a third button
 }
 
 // AskPIN shows a PIN dialog.
@@ -72,19 +71,6 @@ func (p Pinentry) AskPIN(ctx context.Context, d Dialog) (string, error) {
 }
 
 var errStopped = errors.New("pinentry stopped unexpectedly")
-
-// errNotOK is the third button.
-var errNotOK = errors.New("declined")
-
-// Confirm shows a dialog without a PIN field. It returns false if the third
-// button was pressed, and ErrCancelled if the dialog was cancelled.
-func (p Pinentry) Confirm(ctx context.Context, d Dialog) (bool, error) {
-	err := p.run(ctx, d, "CONFIRM", func(string) {})
-	if errors.Is(err, errNotOK) {
-		return false, nil
-	}
-	return err == nil, err
-}
 
 func (p Pinentry) run(ctx context.Context, d Dialog, command string, data func(string)) (err error) {
 	cmd := exec.CommandContext(ctx, p.Program)
@@ -150,7 +136,6 @@ func (p Pinentry) run(ctx context.Context, d Dialog, command string, data func(s
 		{"SETPROMPT", "PIN:"},
 		{"SETERROR", d.Error},
 		{"SETOK", d.OK},
-		{"SETNOTOK", d.NotOK},
 	}
 	for _, s := range setup {
 		if s.value == "" {
@@ -178,8 +163,6 @@ func assuanError(rest string) error {
 	switch code & 0xffff { // the low half is the code, the high half its source
 	case 99: // GPG_ERR_CANCELED
 		return ErrCancelled
-	case 114: // GPG_ERR_NOT_CONFIRMED
-		return errNotOK
 	}
 	return fmt.Errorf("pinentry: %s", rest)
 }

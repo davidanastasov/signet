@@ -82,18 +82,6 @@ func TestVerifyGivesUp(t *testing.T) {
 	}
 }
 
-func TestChoose(t *testing.T) {
-	dialogs, _ := fakePinentry(t, "NOTOK", "OK")
-	i, err := prompt.Choose(context.Background(), dialogs, "x", []string{"a", "b", "c"})
-	if err != nil || i != 1 {
-		t.Fatalf("got %d, %v", i, err)
-	}
-	dialogs, _ = fakePinentry(t, "CANCEL")
-	if _, err := prompt.Choose(context.Background(), dialogs, "x", []string{"a", "b"}); !errors.Is(err, prompt.ErrCancelled) {
-		t.Fatalf("want ErrCancelled, got %v", err)
-	}
-}
-
 func TestNewPIN(t *testing.T) {
 	dialogs, _ := fakePinentry(t, "123456", "123456", "123456", "654321")
 	if pin, err := prompt.NewPIN(context.Background(), dialogs); err != nil || pin != "123456" {
@@ -130,13 +118,5 @@ func TestFindPinentrySkipsBroken(t *testing.T) {
 		if err != nil || p.Program != filepath.Join(dir, "pinentry-qt") {
 			t.Fatalf("%s: %v, %v", desktop, p, err)
 		}
-	}
-}
-
-func TestChooseOneAccountAsksNothing(t *testing.T) {
-	// Any dialog would fail: the program does not exist.
-	i, err := prompt.Choose(context.Background(), prompt.Pinentry{Program: "/nonexistent"}, "shop.example", []string{"eve"})
-	if i != 0 || err != nil {
-		t.Fatalf("got %d, %v", i, err)
 	}
 }

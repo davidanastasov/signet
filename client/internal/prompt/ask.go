@@ -64,35 +64,6 @@ func Verify(ctx context.Context, dialogs Pinentry, c Ceremony, try func(pin stri
 	return last
 }
 
-// Choose asks which account to use and returns its index. It offers one account
-// at a time, which needs nothing beyond pinentry.
-func Choose(ctx context.Context, dialogs Pinentry, rpID string, accounts []string) (int, error) {
-	if len(accounts) == 1 { // nothing to choose
-		return 0, nil
-	}
-	for i, account := range accounts {
-		if account == "" {
-			account = "(no name)"
-		}
-		d := Dialog{
-			Description: fmt.Sprintf("Sign in to %s\nAccount: %s (%d of %d)", Clean(rpID), Clean(account), i+1, len(accounts)),
-			OK:          "Use this account",
-			NotOK:       "Next",
-		}
-		if i == len(accounts)-1 {
-			d.NotOK = ""
-		}
-		yes, err := dialogs.Confirm(ctx, d)
-		if err != nil {
-			return 0, err
-		}
-		if yes {
-			return i, nil
-		}
-	}
-	return 0, ErrCancelled
-}
-
 // NewPIN asks for a new PIN twice.
 func NewPIN(ctx context.Context, dialogs Pinentry) (string, error) {
 	first, err := dialogs.AskPIN(ctx, Dialog{Description: "Choose a PIN for your passkeys."})

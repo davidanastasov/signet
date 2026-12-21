@@ -93,16 +93,20 @@ func report(attack, outcome, detail string) {
 func TestCLI(t *testing.T) {
 	d := deploy(t)
 	dir := t.TempDir()
-	program, _ := fakes.Pinentry(t, dir, pin, pin, pin)
-	cli := func(args ...string) string {
-		t.Helper()
+	program, _ := fakes.Pinentry(t, dir, pin, pin, pin, pin)
+	run := func(args ...string) (string, error) {
 		cmd := exec.Command(build(t, "../cmd/signet"), args...)
 		cmd.Env = d.env("SIGNET_PINENTRY=" + program)
 		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	cli := func(args ...string) string {
+		t.Helper()
+		out, err := run(args...)
 		if err != nil {
 			t.Fatalf("signet %v: %v\n%s", args, err, out)
 		}
-		return string(out)
+		return out
 	}
 	created := cli("passkey", "create", rpID, "alice", "--discoverable")
 	m := regexp.MustCompile(`id: +(\S+)\npubkey: +(\S+)`).FindStringSubmatch(created)
@@ -112,16 +116,21 @@ func TestCLI(t *testing.T) {
 	if out := cli("passkey", "sign", rpID, m[1], m[2]); !strings.Contains(out, "signature verifies") {
 		t.Fatalf("sign: %s", out)
 	}
+	// Two passkeys for the site: sign names them and asks for an ID instead of choosing.
+	other := regexp.MustCompile(`id: +(\S+)`).FindStringSubmatch(cli("passkey", "create", rpID, "bob", "--discoverable"))
+	if out, err := run("passkey", "sign", rpID); err == nil || !strings.Contains(out, m[1]) || !strings.Contains(out, other[1]) {
+		t.Fatalf("sign without an ID: %v\n%s", err, out)
+	}
 	if out := cli("passkey", "list"); !strings.Contains(out, rpID+"  alice") {
 		t.Fatalf("list: %s", out)
 	}
-	if out := cli("status"); !strings.Contains(out, "PIN       ok    set, 8 wrong PINs left\nPasskeys  info  1\nTPM       ok    set up safely\n") {
+	if out := cli("status"); !strings.Contains(out, "PIN       ok    set, 8 wrong PINs left\nPasskeys  info  2\nTPM       ok    set up safely\n") {
 		t.Fatalf("status: %s", out)
 	}
 	if out := cli("passkey", "delete", m[1]); !strings.Contains(out, "deleted: "+rpID+"  alice") {
 		t.Fatalf("delete: %s", out)
 	}
-	if out := cli("passkey", "list"); strings.Contains(out, rpID) {
+	if out := cli("passkey", "list"); strings.Contains(out, m[1]) {
 		t.Fatalf("list after delete: %s", out)
 	}
 }

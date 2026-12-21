@@ -319,7 +319,8 @@ is only what the site claimed. The chooser is not a trust boundary: it sees no s
 an account, which the PIN dialog then names. Closing it, or its button "Choose another method", hands the request to
 the browser's own WebAuthn, as cancelling the PIN dialog does; a sign-in always falls back, so the button never says
 "Cancel". A first hint of `client-device` does not change that: hints are advice in WebAuthn, not requirements, and
-the user may still want a security key or a phone. The CLI still offers accounts one at a time in pinentry.
+the user may still want a security key or a phone. The CLI asks no such question: `signet passkey sign` without an
+ID, for a site with several passkeys, lists their accounts and IDs and stops, so the person names one.
 
 ## The threats the attack tests cover
 

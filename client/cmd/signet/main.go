@@ -311,15 +311,16 @@ func (a *app) sign(ctx context.Context, args []string) error {
 	if len(found) == 0 {
 		return errors.New("no passkey for this site")
 	}
-	names := make([]string, len(found))
-	for i, f := range found {
-		names[i] = f.Name
+	if len(found) > 1 {
+		w := tabwriter.NewWriter(os.Stderr, 0, 0, 2, ' ', 0)
+		_, _ = fmt.Fprintln(w, "ACCOUNT\tID")
+		for _, f := range found {
+			_, _ = fmt.Fprintf(w, "%s\t%s\n", prompt.Clean(f.Name), b64.EncodeToString(f.CredentialID))
+		}
+		_ = w.Flush()
+		return errors.New("several passkeys for this site; name one: signet passkey sign <site> <id>")
 	}
 	dialogs, err := a.dialogs()
-	if err != nil {
-		return err
-	}
-	choice, err := prompt.Choose(ctx, dialogs, rpID, names)
 	if err != nil {
 		return err
 	}
@@ -327,9 +328,9 @@ func (a *app) sign(ctx context.Context, args []string) error {
 	if _, err := rand.Read(hash[:]); err != nil {
 		return err
 	}
-	request := dbusapi.GetAssertionRequest{RPID: rpID, ClientDataHash: hash[:], CredentialID: found[choice].CredentialID}
+	request := dbusapi.GetAssertionRequest{RPID: rpID, ClientDataHash: hash[:], CredentialID: found[0].CredentialID}
 	var got *dbusapi.Assertion
-	err = prompt.Verify(ctx, dialogs, prompt.Ceremony{RPID: rpID, Account: names[choice]}, func(pin string) (err error) {
+	err = prompt.Verify(ctx, dialogs, prompt.Ceremony{RPID: rpID, Account: found[0].Name}, func(pin string) (err error) {
 		got, err = a.c.GetAssertion(ctx, request, pin)
 		return err
 	})

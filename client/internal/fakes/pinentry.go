@@ -8,7 +8,7 @@ import (
 )
 
 // Pinentry writes a pinentry stand-in to dir. Each dialog uses the next
-// answer: a PIN, or OK, NOTOK or CANCEL. It returns the program and a log of
+// answer: a PIN, or CANCEL. It returns the program and a log of
 // everything sent to it.
 func Pinentry(t testing.TB, dir string, answers ...string) (program, log string) {
 	t.Helper()
@@ -23,14 +23,13 @@ echo "OK hello"
 while IFS= read -r line; do
 	printf '%s\n' "$line" >>pinentry.log
 	case $line in
-	GETPIN|CONFIRM)
+	GETPIN)
 		answer=$(head -n 1 answers)
 		sed -i 1d answers
 		case $answer in
 		CANCEL) echo "ERR 83886179 Operation cancelled <Pinentry>" ;;
-		NOTOK) echo "ERR 83886194 Not confirmed <Pinentry>" ;;
 		*)
-			if [ "$line" = GETPIN ] && [ -n "$answer" ]; then
+			if [ -n "$answer" ]; then
 				printf 'D %s\n' "$(printf '%s' "$answer" | sed 's/%/%25/g')"
 			fi
 			echo OK ;;
