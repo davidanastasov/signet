@@ -121,6 +121,16 @@ api.runtime.onConnect.addListener((page) => {
     page.postMessage({ error: { name, message, fallback } });
     page.disconnect();
   };
+  // The page went away or cancelled: stopping the host closes the dialogs. This
+  // can happen before the host starts, while the connection is being checked.
+  let host;
+  let gone = false;
+  let closeChooser = () => {};
+  page.onDisconnect.addListener(() => {
+    gone = true;
+    closeChooser();
+    host?.disconnect();
+  });
   page.onMessage.addListener(async (request) => {
     if (sender.id !== api.runtime.id || sender.frameId !== 0 || !sender.tab) {
       return fail("NotAllowedError", "Only top-level pages may use passkeys.", true);
@@ -133,9 +143,9 @@ api.runtime.onConnect.addListener((page) => {
     if (asksUser && !(await connectionTrusted(origin, sender.tab.id))) {
       return fail("NotAllowedError", "The connection to this site is not trusted.", true);
     }
-    const host = api.runtime.connectNative("com.davidanastasov.signet");
+    if (gone) return;
+    host = api.runtime.connectNative("com.davidanastasov.signet");
     let answered = false;
-    let closeChooser = () => {};
     host.onMessage.addListener((answer) => {
       if (answer.choose) {
         closeChooser = openChooser(answer.choose, sender.tab, (choice) => host.postMessage({ choice }));
@@ -150,11 +160,6 @@ api.runtime.onConnect.addListener((page) => {
       closeChooser();
       const error = api.runtime.lastError ?? host.error;
       if (!answered) fail("NotAllowedError", `The passkey host stopped. ${error?.message ?? ""}`, true);
-    });
-    // The page went away or cancelled: stopping the host closes the dialogs.
-    page.onDisconnect.addListener(() => {
-      closeChooser();
-      host.disconnect();
     });
     host.postMessage({ command: request.command, origin, options: request.options });
   });

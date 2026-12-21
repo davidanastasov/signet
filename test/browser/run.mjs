@@ -1,6 +1,6 @@
 // Register and log in on a local site that requires user verification and
 // discoverable credentials. Usage: node test/browser/run.mjs [firefox] [brave]
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import { deploy, inChooser, line, main, pick, pin, start, until } from "./lib.mjs";
@@ -60,6 +60,24 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   answers(pin);
   await check("login after abort", "login()", { ok: true, uv: true, count: 4 });
 
+  // Wrappers such as LastPass's replay an old call next to the new one: the
+  // newer request closes the older one's dialog and is the only one answered.
+  answers("HANG", pin);
+  rmSync(join(home, "hanging"));
+  const replayed = daemon.log.length;
+  const newest = await attempt(`(async () => {
+    const stale = navigator.credentials.get({publicKey: {challenge: new Uint8Array(32)}}).then(() => "answered", (e) => e.name);
+    await new Promise((r) => setTimeout(r, 1500));
+    const fresh = await login();
+    return { stale: await stale, ...fresh };
+  })()`);
+  assert.deepEqual(newest, { stale: "AbortError", ok: true, uv: true, count: 5 });
+  assert.ok(existsSync(join(home, "hanging")), "the older dialog was not open");
+  const stalePid = readFileSync(join(home, "hanging"), "utf8").trim();
+  await until("the older dialog to close", () => !existsSync(`/proc/${stalePid}`));
+  assert.equal(daemon.log.slice(replayed).match(/method=GetAssertion/g)?.length, 1);
+  console.log(`${name}: ok: a newer request replaces an older one`);
+
   // A second account on the site: the extension's window asks which one, then the PIN.
   answers(pin);
   const bob = await attempt(`navigator.credentials.create({publicKey: {challenge: new Uint8Array(32), rp: {name: "Test"},
@@ -74,7 +92,7 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
     site: "to sign in to Test (localhost)", accounts: [["A", "Alice", "alice"], ["BB", "Bob Builder", "bob"]],
     button: "Choose another method",
   });
-  assert.deepEqual(await chosen, { ok: true, uv: true, count: 5 });
+  assert.deepEqual(await chosen, { ok: true, uv: true, count: 6 });
   const dialogs = readFileSync(join(home, "log"), "utf8").slice(dialogsBefore);
   assert.match(dialogs, /SETDESC Sign in to localhost%0AAccount: alice\n/);
   assert.doesNotMatch(dialogs, /bob|CONFIRM/);
