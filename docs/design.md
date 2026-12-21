@@ -86,13 +86,13 @@ defined again, its first increment starts above every counter the TPM has delete
 
 | Object | What it is |
 | --- | --- |
-| E | NV counter at the first free handle in 0x01A00000–0x01A0FFFF, named in the lock. Incremented only with `PolicyCommandCode(NV_Increment)` + `PolicySecret(A)`, so only with the PIN; read by anyone (`AUTHREAD`, empty auth); `NoDA`; not `ORDERLY`, because an orderly counter jumps forward after a power cut and would kill the current parent |
+| E | NV counter at the first free handle in 0x01A00000–0x01A0FFFF, named in the lock. Incremented by anyone (`POLICYWRITE`, `authPolicy = PolicyCommandCode(NV_Increment)`): whoever can increment it can also delete it while the owner password is empty, and either only kills the lock; read by anyone (`AUTHREAD`, empty auth); `NoDA`; not `ORDERLY`, because an orderly counter jumps forward after a power cut and would kill the current parent |
 | P_k | ECC storage key made with `Create` under the SRK, `userWithAuth` clear, `authPolicy = PolicyNV(E == k)`. Anyone can load it; it works as a parent only while E equals k |
 | A | The PIN object. `fixedTPM` and `fixedParent` clear so it can move; `adminWithPolicy`; `authPolicy = PolicyOR(CC(Duplicate) + PolicyAuthValue, CC(ObjectChangeAuth) + PolicyAuthValue)`: moving it or changing its PIN needs the PIN |
 
-- **Setup** (`NewLock`): A is made under a primary in the null hierarchy (forgotten at the next reboot), E is defined
-  with A's name in its policy (owner authorization, empty) and incremented once with the PIN, then P_k0 is made and A
-  is moved into it with `Duplicate` and `Import`. If a step fails after E is defined, E is deleted again.
+- **Setup** (`NewLock`): E is defined (owner authorization, empty) and incremented once, then P_k0 is made and A is
+  created directly under it, with a session that proves E == k0. No copy of A ever exists outside an epoch. If a step
+  fails after E is defined, E is deleted again.
 - **Use**: load P_k, load A under it with a policy session that proves E == k, flush P_k, then as before.
 - **PIN change** (`Rotate`): change A's PIN under P_k (that copy is never saved), make P_{k+1}, move A to it, save the
   move as a pending rotation in `lock.next.json`, increment E, import A, save the new lock and delete
@@ -101,10 +101,15 @@ defined again, its first increment starts above every counter the TPM has delete
   Operations load in rounds: raw TPMs and swtpm hold three loaded objects.
 - Every older copy of A sits under a parent that can never be used again: the old lock gives `ErrLockInvalid`
   (`TestAttackRollback`), D-Bus `Failed`.
-- Root without the PIN, with the owner password empty, can only delete E (or define it again), which loses the user's
-  passkeys and never opens them (`TestAttackRecreateEpoch`). A new lock with root's own PIN does not open old passkeys,
-  because each key names A (`TestAttackNewLockOldPasskeys`). An owner password would stop the deletion, a denial of
-  service only; Signet does not need one.
+- Root without the PIN, with the owner password empty, can only delete E, define it again or increment it, which loses
+  the user's passkeys and never opens them (`TestAttackRecreateEpoch`, `TestAttackIncrementOnlyDestroys`). Defined again
+  exactly as it was and incremented, E has its old name again, but its value starts above k: the counter rule alone
+  keeps an old lock dead. A new lock with root's own PIN does not open old passkeys, because each key names A
+  (`TestAttackNewLockOldPasskeys`).
+- **If an owner password is supported later**, deleting E needs it, but incrementing does not. Closing that last
+  denial of service means a new E per user whose policy is `PolicyCommandCode(NV_Increment)` + `PolicySecret(A)`, so
+  that users still change their own PIN without the owner password. Passkeys name only A, so the migration keeps them:
+  define the new E, move A to a parent of the new E with the PIN, delete the old E.
 - **Reset** (`Reset(uid)`, `sudo signet reset USER`): deletes E, only if its name is the one the lock names, and the
   user's folder. A forgotten PIN means a reset and a new setup, as with a hardware security key.
 
@@ -309,7 +314,8 @@ No result tables; each test states what it shows. `authenticator/test`, `authent
 | `TestKeyIsBoundToRelyingParty` | Right PIN, wrong site: the TPM refuses (`ErrPolicy`) |
 | `TestKeyNeedsItsOwnPINObject` | Creates their own lock on the same TPM. It does not open existing keys |
 | `TestAttackRollback` | Root keeps a copy of the lock, the user changes the PIN, root puts the copy back: refused with the old and the new PIN (`ErrLockInvalid`) |
-| `TestAttackRecreateEpoch` (`internal/tpm`) | Root, empty owner password, no PIN: deletes E and defines it again, as it was and with its own rules, or as an ordinary index holding k (another name). The passkeys are lost, never opened |
+| `TestAttackRecreateEpoch` (`internal/tpm`) | Root, empty owner password, no PIN: deletes E and defines it again, as it was and with its own rules (both start above k), or as an ordinary index holding k (another name). The passkeys are lost, never opened |
+| `TestAttackIncrementOnlyDestroys` (`internal/tpm`) | Anyone who can open the TPM increments E: the lock dies, nothing opens |
 | `TestAttackNewLockOldPasskeys` (`internal/tpm`) | Root deletes the lock and makes one with its own PIN at the same handle: old passkeys refuse it (`ErrPolicy`) |
 | `TestAttackKeptLoaded` (`internal/tpm`) | The limit below: a PIN object kept loaded across a PIN change signs with the old PIN, and only that one, until the next reboot, also with passkeys made after the change |
 | `TestBlobFailsOnOtherTPM`, `TestTamperedBlobFails` | A blob on another TPM, or a changed one, is rejected |
@@ -339,12 +345,13 @@ Each was checked against the code and tests.
   old PIN: old copies of the state are refused (above). But the epoch is checked when the PIN object is loaded, not when
   it is used, and the TPM keeps a saved context (`ContextSave`) loadable until it restarts. So root or a `tss` member
   who loaded the PIN object before the change, and still reaches the TPM after it, signs with the old PIN until the
-  next reboot (`TestAttackKeptLoaded`). The temporary copy made at setup, under the null hierarchy, is the same case.
-  Such an attacker could capture the new PIN anyway, and a reboot does not remove it either: only cleaning the machine
+  next reboot (`TestAttackKeptLoaded`). Such an attacker could capture the new PIN anyway, and a reboot does not remove it either: only cleaning the machine
   does. Membership of `tss` counts as root for the TPM.
-- **Root can delete a user's epoch counter** while the owner password is empty, as on most Linux machines. That loses
-  the user's passkeys (a denial of service), never opens them. An owner password stops it, but a machine whose owner
-  password is set is not supported yet: Signet recreates the SRK and defines E with the empty owner authorization.
+- **Anyone who can open the TPM can kill a user's lock**, by deleting E while the owner password is empty, as on most
+  Linux machines, or by incrementing it. That loses the user's passkeys (a denial of service), never opens them. A
+  udev rule that gives `/dev/tpmrm0` to the logged-in user (as linux-id's does) lets that user do it to every user. A
+  machine whose owner password is set is not supported yet: Signet recreates the SRK and defines E with the empty owner
+  authorization (see above for what supporting one would take).
 - **The lockout can be reset when the lockout authorization is empty**, the usual case on Linux. A process that can open
   the TPM then calls `TPM2_DictionaryAttackLockReset` and guesses on, as fast as the chip: at about 0.12 s per check, a
   six-digit PIN in about a day and a half. `TestAttackLockoutReset` shows the reset and that a random lockout
