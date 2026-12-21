@@ -22,3 +22,15 @@ jobs:
       - run: make build
       
       - run: make test
+
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: dbusapi/go.mod
+          cache-dependency-path: "**/go.sum"
+
+      - run: make lint
