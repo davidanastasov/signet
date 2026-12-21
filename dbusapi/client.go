@@ -61,6 +61,9 @@ type Info struct {
 	PINSet, Blocked bool
 	TriesLeft       uint32
 	Algorithms      []int64 // COSE algorithm IDs the service can make keys for
+	// LockValid is false when the PIN lock can never be used again: only an
+	// administrator's reset helps. True when an older service does not say.
+	LockValid bool
 }
 
 // Account is a passkey offered for a site.
@@ -136,9 +139,13 @@ func (c *Client) Info(ctx context.Context) (Info, error) {
 		return Info{}, err
 	}
 	a := &answer{in: m}
+	lockValid := true
+	if _, ok := m["lockValid"]; ok {
+		lockValid = get[bool](a, "lockValid", true)
+	}
 	return Info{
 		get[bool](a, "pinSet", true), get[bool](a, "blocked", true), get[uint32](a, "triesLeft", true),
-		get[[]int64](a, "algorithms", true),
+		get[[]int64](a, "algorithms", true), lockValid,
 	}, a.err
 }
 

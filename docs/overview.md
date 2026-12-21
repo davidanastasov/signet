@@ -37,7 +37,7 @@ and interface: `com.davidanastasov.Signet1`. Object path: `/com/davidanastasov/S
 
 | Method | PIN pipes | Purpose |
 | --- | --- | --- |
-| `GetInfo` | | AAGUID, algorithms, `pinSet`, `blocked`, `triesLeft`, `residentKey`, `userVerification`, `scheme` (`epoch`) |
+| `GetInfo` | | AAGUID, algorithms, `pinSet`, `blocked`, `triesLeft`, `residentKey`, `userVerification`, `lockValid` |
 | `FindCredentials(rpId, allowList)` | | Accounts that can sign in to a site. No PIN. |
 | `MakeCredential(request)` | 1 | Create a passkey |
 | `GetAssertion(request)` | 1 | Sign a login with one passkey |
@@ -46,7 +46,7 @@ and interface: `com.davidanastasov.Signet1`. Object path: `/com/davidanastasov/S
 | `ListCredentials` | | The caller's own passkeys |
 | `DeleteCredential(credentialId)` | 1 | Delete one of the caller's passkeys |
 | `Unblock(uid)` | | Root only: clear a user's count of wrong PINs |
-| `Reset(uid)` | | Root only: delete a user's PIN, epoch counter and passkeys (forgotten PIN) |
+| `Reset(uid)` | | Root only: delete a user's PIN, epoch counter and passkeys (forgotten PIN, or a lock no longer valid) |
 
 The request fields are in [integrations.md](integrations.md#the-interface-for-other-clients).
 

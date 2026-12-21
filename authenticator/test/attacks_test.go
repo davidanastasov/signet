@@ -1,6 +1,7 @@
 package test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -60,11 +61,15 @@ func TestAttackStolenFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	thief := webauthn.New(verify.NewVault(dev, w.store), w.store)
-	found, err := thief.Find(rpID, nil)
-	if err != nil || len(found) != 1 {
-		t.Fatalf("found %v, %v", found, err)
+	// The lock is checked before any account is offered.
+	if found, err := thief.Find(rpID, nil); !errors.Is(err, tpm.ErrDifferentTPM) {
+		t.Fatalf("Find: want ErrDifferentTPM, got %v, %v", found, err)
 	}
-	_, err = thief.GetAssertion(webauthn.GetAssertionRequest{RPID: rpID, CredentialID: found[0].CredentialID}, pin)
+	stored, err := w.store.List(rpID)
+	if err != nil || len(stored) != 1 {
+		t.Fatalf("stored %v, %v", stored, err)
+	}
+	_, err = thief.GetAssertion(webauthn.GetAssertionRequest{RPID: rpID, CredentialID: stored[0].ID}, pin)
 	if !errors.Is(err, tpm.ErrDifferentTPM) {
 		t.Fatalf("want ErrDifferentTPM, got %v", err)
 	}
@@ -96,11 +101,28 @@ func TestAttackRollback(t *testing.T) {
 	if err := os.WriteFile(lockFile, saved, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	passkeys := filepath.Join(w.dir, "passkeys.json")
+	before, err := os.ReadFile(passkeys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Refused before any account is offered or PIN asked for.
+	if found, err := w.auth.Find(rpID, nil); !errors.Is(err, tpm.ErrLockInvalid) {
+		t.Fatalf("Find: want ErrLockInvalid, got %v, %v", found, err)
+	}
 	for _, p := range []string{pin, newPIN} {
 		w.pin = p
 		if _, err := w.login(t, a); !errors.Is(err, tpm.ErrLockInvalid) {
 			t.Fatalf("old lock put back, PIN %q: want ErrLockInvalid, got %v", p, err)
 		}
+		req := webauthn.GetAssertionRequest{RPID: rpID, CredentialID: a.creds[0].ID}
+		if _, err := w.auth.GetAssertion(req, p); !errors.Is(err, tpm.ErrLockInvalid) {
+			t.Fatalf("GetAssertion, PIN %q: want ErrLockInvalid, got %v", p, err)
+		}
+	}
+	// No signature counter was spent on the refusals.
+	if after, err := os.ReadFile(passkeys); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("passkeys.json changed: %v", err)
 	}
 	report("6a-rollback", "blocked", "old lock.json put back after a PIN change: refused with the old and the new PIN")
 }

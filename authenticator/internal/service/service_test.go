@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"davidanastasov.com/signet/dbusapi"
@@ -269,4 +270,79 @@ func TestDeleteCredential(t *testing.T) {
 		t.Fatalf("still listed: %v", list)
 	}
 	wantName(t, s.deleteCredential(alice, id, pinFD(t, "alice-pin")), "NoCredentials")
+}
+
+// A lock that can never be used again, here an old lock.json put back after a
+// PIN change: every call that needs it says so by name, before any PIN is
+// checked; GetInfo and ListCredentials still answer; root's reset starts over.
+func TestInvalidLock(t *testing.T) {
+	s, _ := newTestService(t)
+	alice := dbus.Sender("1000")
+	if err := s.setPIN(alice, pinFD(t, "alice-pin")); err != nil {
+		t.Fatal(err)
+	}
+	made, derr := s.makeCredential(alice, request("alice"), pinFD(t, "alice-pin"))
+	if derr != nil {
+		t.Fatal(derr)
+	}
+	id := made["credentialId"].Value().([]byte)
+	lockFile := filepath.Join(s.root, "1000", "lock.json")
+	saved, err := os.ReadFile(lockFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.changePIN(alice, pinFD(t, "alice-pin"), pinFD(t, "alice-pin")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lockFile, saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	info, derr := s.getInfo(alice)
+	if derr != nil || !info["pinSet"].Value().(bool) || info["lockValid"].Value().(bool) {
+		t.Fatalf("GetInfo: %v, %v", info, derr)
+	}
+	left := info["triesLeft"].Value().(uint32)
+	if list, derr := s.listCredentials(alice); derr != nil || len(list) != 1 {
+		t.Fatalf("ListCredentials: %v, %v", list, derr)
+	}
+	_, derr = s.findCredentials(alice, "example.com", nil)
+	wantName(t, derr, "LockInvalid")
+	if msg := derr.Error(); !strings.Contains(msg, "signet reset") {
+		t.Fatalf("message gives no way out: %q", msg)
+	}
+	req := map[string]dbus.Variant{
+		"rpId": dbus.MakeVariant("example.com"), "clientDataHash": dbus.MakeVariant(make([]byte, 32)),
+		"credentialId": dbus.MakeVariant(id),
+	}
+	for _, pin := range []string{"alice-pin", "wrong-pin"} {
+		_, derr = s.getAssertion(alice, req, pinFD(t, pin))
+		wantName(t, derr, "LockInvalid")
+		_, derr = s.makeCredential(alice, request("alice2"), pinFD(t, pin))
+		wantName(t, derr, "LockInvalid")
+		wantName(t, s.changePIN(alice, pinFD(t, pin), pinFD(t, "alice-pin2")), "LockInvalid")
+		wantName(t, s.deleteCredential(alice, id, pinFD(t, pin)), "LockInvalid")
+	}
+	if info, derr := s.getInfo(alice); derr != nil || info["triesLeft"].Value().(uint32) != left {
+		t.Fatalf("an attempt was counted: %v, %v", info, derr)
+	}
+
+	wantName(t, s.reset(alice, 1000), "AccessDenied")
+	if err := s.reset(dbus.Sender("0"), 1000); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.setPIN(alice, pinFD(t, "alice-pin2")); err != nil {
+		t.Fatal(err)
+	}
+	made, derr = s.makeCredential(alice, request("alice"), pinFD(t, "alice-pin2"))
+	if derr != nil {
+		t.Fatal(derr)
+	}
+	req["credentialId"] = made["credentialId"]
+	if _, derr := s.getAssertion(alice, req, pinFD(t, "alice-pin2")); derr != nil {
+		t.Fatalf("after reset: %v", derr)
+	}
+	if info, derr := s.getInfo(alice); derr != nil || !info["lockValid"].Value().(bool) {
+		t.Fatalf("after reset: %v, %v", info, derr)
+	}
 }

@@ -164,6 +164,9 @@ func dbusError(err error) *dbus.Error {
 			return dbus.NewError(dbusapi.ErrorPrefix+known.name, []any{known.err.Error()})
 		}
 	}
+	if errors.Is(err, tpm.ErrLockInvalid) { // nothing the user can do but ask for a reset
+		return dbus.NewError(dbusapi.ErrorPrefix+"LockInvalid", []any{tpm.ErrLockInvalid.Error() + ": an administrator must run signet reset"})
+	}
 	if errors.Is(err, errNotRoot) {
 		return dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", []any{err.Error()})
 	}
@@ -187,12 +190,15 @@ func (s *Service) getInfo(sender dbus.Sender) (out map[string]dbus.Variant, derr
 		if err != nil {
 			return err
 		}
+		// Only a lock proven dead counts; GetInfo must keep working to report it.
+		lockValid := !errors.Is(u.vault.CheckLock(), tpm.ErrLockInvalid)
 		out = map[string]dbus.Variant{
 			"aaguid":           dbus.MakeVariant(webauthn.AAGUID[:]),
 			"algorithms":       dbus.MakeVariant([]int64{webauthn.AlgES256}),
 			"pinSet":           dbus.MakeVariant(pinSet),
 			"blocked":          dbus.MakeVariant(blocked),
 			"triesLeft":        dbus.MakeVariant(uint32(left)), //nolint:gosec // 0 to MaxFailures
+			"lockValid":        dbus.MakeVariant(lockValid),
 			"residentKey":      dbus.MakeVariant(true),
 			"userVerification": dbus.MakeVariant(true),
 		}

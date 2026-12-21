@@ -243,6 +243,19 @@ func (v *Vault) CheckPIN(pin string) error {
 	return v.counted(func() error { return v.tpm.CheckPIN(&rec.Lock, auth) })
 }
 
+// CheckLock reports tpm.ErrLockInvalid if the user's lock can never be used
+// again, before any PIN is asked for. With no PIN set there is nothing to check.
+func (v *Vault) CheckLock() error {
+	rec, err := v.record()
+	switch {
+	case errors.Is(err, ErrNoPIN):
+		return nil
+	case err != nil:
+		return err
+	}
+	return v.tpm.CheckLock(&rec.Lock)
+}
+
 // NewKey creates a signing key bound to the PIN and to a relying party.
 func (v *Vault) NewKey(rpIDHash [32]byte) (*tpm.Wrapped, *ecdsa.PublicKey, error) {
 	rec, err := v.record()

@@ -50,7 +50,7 @@ func toError(err error) *Error {
 	switch name {
 	case "CredentialExcluded":
 		return &Error{Name: "InvalidStateError", Message: "A passkey for this account already exists on this device."}
-	case "NoCredentials", "NotSupported", "PinNotSet", "Blocked", "PinBlocked":
+	case "NoCredentials", "NotSupported", "PinNotSet", "Blocked", "PinBlocked", "LockInvalid":
 		return &Error{Name: "NotAllowedError", Message: generic, Fallback: true}
 	}
 	return &Error{Name: "NotAllowedError", Message: generic}

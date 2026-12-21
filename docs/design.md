@@ -100,7 +100,14 @@ defined again, its first increment starts above every counter the TPM has delete
   lock valid and the pending rotation is dropped.
   Operations load in rounds: raw TPMs and swtpm hold three loaded objects.
 - Every older copy of A sits under a parent that can never be used again: the old lock gives `ErrLockInvalid`
-  (`TestAttackRollback`), D-Bus `Failed`.
+  (`TestAttackRollback`), D-Bus `LockInvalid`.
+- **A dead lock**: when E no longer matches `lock.json` (an old copy put back, a lost `lock.next.json`, or E
+  incremented, deleted or defined again by someone else), nothing the user knows brings the passkeys back. `CheckLock`
+  reads E without the PIN, and every call that needs the lock runs it first: `FindCredentials` fails with `LockInvalid`
+  before any account is offered or PIN asked for, and no attempt or signature counter is spent. `GetInfo` keeps
+  answering, with `lockValid` false, and `ListCredentials` still lists the passkeys. The native host hands the request
+  back to the browser (fallback); the CLI names the fix, `sudo signet reset USER`, which deletes E if it is still the
+  user's and the folder, so a new PIN can be set (`TestInvalidLock` in `internal/service` and `internal/verify`).
 - Root without the PIN, with the owner password empty, can only delete E, define it again or increment it, which loses
   the user's passkeys and never opens them (`TestAttackRecreateEpoch`, `TestAttackIncrementOnlyDestroys`). Defined again
   exactly as it was and incremented, E has its old name again, but its value starts above k: the counter rule alone

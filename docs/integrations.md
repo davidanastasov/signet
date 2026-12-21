@@ -35,8 +35,8 @@ ends the host, which closes the dialog. A new `create` or `get` closes the one s
 shows one dialog: other extensions that wrap `navigator.credentials`, such as LastPass, can replay earlier calls next to
 the new one. The browser verifies the extension's identity against the host manifest.
 
-Fallback: the host marks errors where another authenticator may help: service not running, no PIN set, blocked, no
-matching passkey, algorithm not supported, user cancelled. `page.js` then calls the browser's original function, unless the
+Fallback: the host marks errors where another authenticator may help: service not running, no PIN set, blocked, PIN
+lock no longer valid, no matching passkey, algorithm not supported, user cancelled. `page.js` then calls the browser's original function, unless the
 page asked for `authenticatorAttachment: "platform"`, in which case the error is thrown. Conditional requests
 (autofill) and `cross-platform` requests always go to the browser, and so do requests whose first hint is
 `security-key` or `hybrid`, unless the attachment is `platform`. Before any dialog, the host compares the site's
@@ -65,7 +65,7 @@ Requests and answers are `a{sv}` dictionaries:
 
 | Method | In (`*` required) | Out |
 | --- | --- | --- |
-| `GetInfo` | | `aaguid`, `algorithms`, `pinSet`, `blocked`, `triesLeft`, `residentKey`, `userVerification`, `scheme` (`epoch`) |
+| `GetInfo` | | `aaguid`, `algorithms`, `pinSet`, `blocked`, `triesLeft`, `residentKey`, `userVerification`, `lockValid` (false: the PIN lock can never be used again) |
 | `FindCredentials` | `rpId`, `allowList` (`aay`, empty means any) | per match `credentialId`, `account`, and as registered `userName`, `userDisplayName`, `rpName` (empty when unknown) |
 | `MakeCredential` | `rpId*`, `clientDataHash*` (32 bytes), `userId*` (1 to 64 bytes), `algorithms*` (must include -7), `rpName`, `userName`, `userDisplayName`, `residentKey`, `excludeList`; then the PIN pipe | `credentialId`, `authData`, `attestationObject`, `publicKey` (SPKI DER) |
 | `GetAssertion` | `rpId*`, `clientDataHash*`, `credentialId*`; then the PIN pipe | `credentialId`, `authData`, `signature` (ASN.1 DER ECDSA), `userHandle` (resident only) |
@@ -76,7 +76,7 @@ Requests and answers are `a{sv}` dictionaries:
 
 Errors (`com.davidanastasov.Signet1.Error.*`): `NoCredentials`, `CredentialExcluded`, `NotSupported`, `InvalidRequest`,
 `PinNotSet`, `PinExists`, `PinPolicy`, `PinInvalid`, `Blocked` (per-user limit), `PinBlocked` (TPM lockout),
-`DifferentTPM`, `Failed`. A refused `Unblock` or `Reset` is `org.freedesktop.DBus.Error.AccessDenied`.
+`DifferentTPM`, `LockInvalid` (the PIN lock can never be used again; only root's `Reset` helps), `Failed`. A refused `Unblock` or `Reset` is `org.freedesktop.DBus.Error.AccessDenied`.
 
 What a client must do, because the service cannot:
 
