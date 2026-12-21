@@ -26,6 +26,7 @@ func TestTypedClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	found, err := d.client.Find(ctx, "shop.example", nil)
 	if err != nil || len(found) != 1 || !slices.Equal(found[0].CredentialID, reg.CredentialID) || found[0].Name != "eve" ||
 		found[0].UserName != "eve" || found[0].DisplayName != "Eve Example" || found[0].RPName != "Shop" {
@@ -36,10 +37,12 @@ func TestTypedClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	key, err := x509.ParsePKIXPublicKey(reg.PublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	digest := sha256.Sum256(append(a.AuthData, hash[:]...))
 	if !ecdsa.VerifyASN1(key.(*ecdsa.PublicKey), digest[:], a.Signature) {
 		t.Error("signature does not verify")

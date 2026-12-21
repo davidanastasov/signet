@@ -35,6 +35,7 @@ var ctapCBOR = func() cbor.EncMode {
 	if err != nil {
 		panic(err)
 	}
+
 	return mode
 }()
 
@@ -51,9 +52,11 @@ func encodeCOSE(pub *ecdsa.PublicKey) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	if len(point) != 65 {
 		return nil, errors.New("not a P-256 key")
 	}
+
 	return ctapCBOR.Marshal(coseKey{Kty: 2, Alg: AlgES256, Crv: 1, X: point[1:33], Y: point[33:]})
 }
 
@@ -62,6 +65,7 @@ func encodeAuthData(rpIDHash [32]byte, flags byte, counter uint32, attested []by
 	out = append(out, rpIDHash[:]...)
 	out = append(out, flags)
 	out = binary.BigEndian.AppendUint32(out, counter)
+
 	return append(out, attested...)
 }
 
@@ -70,12 +74,15 @@ func encodeAttestedCredential(id []byte, pub *ecdsa.PublicKey) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	if len(id) > 1023 {
 		return nil, fmt.Errorf("credential ID is %d bytes, limit is 1023", len(id))
 	}
+
 	out := append([]byte{}, AAGUID[:]...)
 	out = binary.BigEndian.AppendUint16(out, uint16(len(id))) //nolint:gosec // checked above
 	out = append(out, id...)
+
 	return append(out, key...), nil
 }
 
@@ -96,6 +103,7 @@ func encodeWrappedID(key tpm.Wrapped) []byte {
 	out := []byte{wrappedIDVersion}
 	out = binary.BigEndian.AppendUint16(out, uint16(len(key.Private))) //nolint:gosec // TPM objects are small
 	out = append(out, key.Private...)
+
 	return append(out, key.Public...)
 }
 
@@ -103,10 +111,12 @@ func decodeWrappedID(id []byte) (tpm.Wrapped, bool) {
 	if len(id) < 3 || id[0] != wrappedIDVersion {
 		return tpm.Wrapped{}, false
 	}
+
 	n := int(binary.BigEndian.Uint16(id[1:]))
 	if len(id) <= 3+n {
 		return tpm.Wrapped{}, false
 	}
+
 	return tpm.Wrapped{Private: id[3 : 3+n], Public: id[3+n:]}, true
 }
 
@@ -114,5 +124,6 @@ func signedDigest(authData []byte, clientDataHash [32]byte) [32]byte {
 	h := sha256.New()
 	h.Write(authData)
 	h.Write(clientDataHash[:])
+
 	return [32]byte(h.Sum(nil))
 }

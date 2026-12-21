@@ -21,6 +21,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "signet-host:", err)
 		os.Exit(1)
 	}
+
 	h := nativehost.Host{
 		Connect: func() (*dbus.Conn, error) { return dbus.ConnectSystemBus() },
 		Dialogs: prompt.FindPinentry,

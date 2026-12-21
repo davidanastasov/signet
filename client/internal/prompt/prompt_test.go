@@ -18,6 +18,7 @@ import (
 func fakePinentry(t *testing.T, answers ...string) (prompt.Pinentry, func() string) {
 	t.Helper()
 	p, log := fakes.Pinentry(t, t.TempDir(), answers...)
+
 	return prompt.Pinentry{Program: p}, func() string {
 		b, _ := os.ReadFile(log)
 		return string(b)
@@ -33,18 +34,22 @@ func TestVerifyRetriesAndShowsSite(t *testing.T) {
 		if pin != "right-pin" {
 			return dbusapi.WrongPIN{Left: 7}
 		}
+
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if strings.Join(tried, ",") != "wrong-pin,right-pin" {
 		t.Errorf("tried %q: an empty PIN must not be sent", tried)
 	}
+
 	got := log()
 	if !strings.Contains(got, "SETDESC Sign in to shop.example%0AAccount: eveSign in to bank.example\n") {
 		t.Errorf("dialog text is not as expected:\n%s", got)
 	}
+
 	if !strings.Contains(got, "7 attempts left") {
 		t.Errorf("remaining attempts not shown:\n%s", got)
 	}
@@ -87,6 +92,7 @@ func TestNewPIN(t *testing.T) {
 	if pin, err := prompt.NewPIN(context.Background(), dialogs); err != nil || pin != "123456" {
 		t.Fatalf("got %q, %v", pin, err)
 	}
+
 	if _, err := prompt.NewPIN(context.Background(), dialogs); err == nil {
 		t.Fatal("accepted two different PINs")
 	}
@@ -97,9 +103,10 @@ func TestNewPIN(t *testing.T) {
 func TestFindPinentrySkipsBroken(t *testing.T) {
 	dir := t.TempDir()
 	broken := "#!/bin/sh\necho 'libgcr-base-3.so.1: cannot open shared object file' >&2\nexit 127\n"
-	if err := os.WriteFile(filepath.Join(dir, "pinentry-gnome3"), []byte(broken), 0o700); err != nil { //nolint:gosec // has to be executable
+	if err := os.WriteFile(filepath.Join(dir, "pinentry-gnome3"), []byte(broken), 0o700); err != nil {
 		t.Fatal(err)
 	}
+
 	t.Setenv("XDG_CURRENT_DESKTOP", "KDE")
 	t.Setenv("PATH", dir)
 	_, err := prompt.FindPinentry()
@@ -112,6 +119,7 @@ func TestFindPinentrySkipsBroken(t *testing.T) {
 	if err := os.Rename(program, filepath.Join(dir, "pinentry-qt")); err != nil {
 		t.Fatal(err)
 	}
+
 	for _, desktop := range []string{"KDE", "GNOME"} {
 		t.Setenv("XDG_CURRENT_DESKTOP", desktop)
 		p, err := prompt.FindPinentry()

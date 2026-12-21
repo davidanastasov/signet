@@ -41,6 +41,7 @@ func build(t *testing.T, pkg string) string {
 	if out, err := exec.Command("go", "build", "-o", bin, pkg).CombinedOutput(); err != nil {
 		t.Fatalf("build %s: %v\n%s", pkg, err, out)
 	}
+
 	return bin
 }
 
@@ -58,12 +59,14 @@ func deploy(t *testing.T, args ...string) *deployment {
 	if len(args) == 0 {
 		args = []string{"-idle", "0"}
 	}
+
 	d.daemon = exec.Command(build(t, "../cmd/signetd"), args...)
 	d.daemon.Env = d.env()
 	d.daemon.Stdout, d.daemon.Stderr = d.log, d.log
 	if err := d.daemon.Start(); err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() {
 		_ = d.daemon.Process.Kill()
 		_ = d.daemon.Wait()
@@ -76,6 +79,7 @@ func deploy(t *testing.T, args ...string) *deployment {
 	if err := d.client.CallWithPINs(context.Background(), "SetPIN", nil, nil, pin); err != nil {
 		t.Fatal(err)
 	}
+
 	return d
 }
 
@@ -83,6 +87,7 @@ func (d *deployment) owned(t *testing.T) bool {
 	conn := d.connect(t)
 	var owned bool
 	_ = conn.BusObject().Call("org.freedesktop.DBus.NameHasOwner", 0, dbusapi.Name).Store(&owned)
+
 	return owned
 }
 
@@ -92,7 +97,9 @@ func (d *deployment) connect(t *testing.T) *dbus.Conn {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() { _ = conn.Close() })
+
 	return conn
 }
 
@@ -123,10 +130,12 @@ func TestDBusRoundTrip(t *testing.T) {
 	if err := d.call("GetInfo", &info, nil); err != nil || info["pinSet"].Value() != true || info["blocked"].Value() != false {
 		t.Fatalf("GetInfo: %v, %v", info, err)
 	}
+
 	var made map[string]dbus.Variant
 	if err := d.call("MakeCredential", &made, []any{makeRequest()}, pin); err != nil {
 		t.Fatal(err)
 	}
+
 	id := made["credentialId"].Value().([]byte)
 	hash := sha256.Sum256([]byte("client data"))
 	for _, allow := range [][][]byte{{}, {id}} {
@@ -134,27 +143,34 @@ func TestDBusRoundTrip(t *testing.T) {
 		if err := d.call("FindCredentials", &found, []any{rpID, allow}); err != nil || len(found) != 1 {
 			t.Fatalf("FindCredentials: %v, %v", found, err)
 		}
+
 		if found[0]["account"].Value() != "alice" {
 			t.Fatalf("account = %v", found[0]["account"])
 		}
+
 		req := map[string]any{"rpId": rpID, "clientDataHash": hash[:], "credentialId": found[0]["credentialId"].Value()}
 		var got map[string]dbus.Variant
 		if err := d.call("GetAssertion", &got, []any{req}, pin); err != nil {
 			t.Fatal(err)
 		}
+
 		if string(got["userHandle"].Value().([]byte)) != "user-1" {
 			t.Fatalf("user handle = %v", got["userHandle"])
 		}
+
 		checkSignature(t, made["authData"].Value().([]byte), got, hash)
 	}
+
 	var list []map[string]dbus.Variant
 	if err := d.call("ListCredentials", &list, nil); err != nil || len(list) != 1 {
 		t.Fatalf("ListCredentials: %v, %v", list, err)
 	}
+
 	var none []map[string]dbus.Variant
 	if err := d.call("FindCredentials", &none, []any{"other.example", [][]byte{}}); err != nil || len(none) != 0 {
 		t.Fatalf("found %v for an unknown site: %v", none, err)
 	}
+
 	// The state is in the caller's own folder.
 	for _, name := range []string{"passkeys.json", "lock.json"} {
 		if _, err := os.Stat(filepath.Join(d.state, strconv.Itoa(os.Getuid()), name)); err != nil {
@@ -174,10 +190,12 @@ func checkSignature(t *testing.T, regData []byte, got map[string]dbus.Variant, h
 	if err := cbor.Unmarshal(regData[55+idLen:], &key); err != nil {
 		t.Fatal(err)
 	}
+
 	pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), append(append([]byte{4}, key.X...), key.Y...))
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	digest := sha256.Sum256(append(bytes.Clone(got["authData"].Value().([]byte)), hash[:]...))
 	if !ecdsa.VerifyASN1(pub, digest[:], got["signature"].Value().([]byte)) {
 		t.Fatal("signature does not verify")
@@ -192,6 +210,7 @@ func TestDBusErrors(t *testing.T) {
 	if err := d.call("MakeCredential", &made, []any{makeRequest()}, pin); err != nil {
 		t.Fatal(err)
 	}
+
 	hash := make([]byte, 32)
 	wantError(t, d.call("GetAssertion", &out, []any{map[string]any{"rpId": rpID, "clientDataHash": hash, "credentialId": []byte{9}}}, pin), "NoCredentials")
 	wantError(t, d.call("GetAssertion", &out, []any{map[string]any{"rpId": rpID, "clientDataHash": []byte("short"), "credentialId": []byte{9}}}, pin), "InvalidRequest")
@@ -206,10 +225,12 @@ func TestDBusErrors(t *testing.T) {
 	for _, p := range []string{"", strings.Repeat("x", 64)} {
 		wantError(t, d.call("MakeCredential", &out, []any{makeRequest()}, p), "InvalidRequest")
 	}
+
 	file, err := os.Open("/etc/hostname")
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	defer func() { _ = file.Close() }()
 	wantError(t, d.client.Call(context.Background(), "MakeCredential", &out, makeRequest(), dbusapi.FD(file)), "InvalidRequest")
 	// A pipe that is never closed costs the service one second, not more.
@@ -217,6 +238,7 @@ func TestDBusErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	defer func() { _ = r.Close(); _ = w.Close() }()
 	start := time.Now()
 	wantError(t, d.client.Call(context.Background(), "MakeCredential", &out, makeRequest(), dbusapi.FD(r)), "InvalidRequest")
@@ -232,6 +254,7 @@ func (d *deployment) tries(t *testing.T) (uint32, bool) {
 	if err := d.call("GetInfo", &info, nil); err != nil {
 		t.Fatal(err)
 	}
+
 	return info["triesLeft"].Value().(uint32), info["blocked"].Value().(bool)
 }
 
@@ -245,11 +268,13 @@ func TestDBusUserLimit(t *testing.T) {
 			t.Fatalf("after %d wrong PINs: %d left", i+1, left)
 		}
 	}
+
 	if _, blocked := d.tries(t); !blocked {
 		t.Fatal("not blocked")
 	}
+
 	wantError(t, d.call("MakeCredential", &out, []any{makeRequest()}, pin), "Blocked")
-	wantError(t, d.call("Unblock", nil, []any{uint32(os.Getuid())}), "AccessDenied") //nolint:gosec // uids fit
+	wantError(t, d.call("Unblock", nil, []any{uint32(os.Getuid())}), "AccessDenied")
 }
 
 func TestDBusGetTPMConfig(t *testing.T) {
@@ -260,9 +285,11 @@ func TestDBusGetTPMConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if !f.LockoutAuthSet || f.OwnerAuthSet || f.MaxAuthFail != 32 || f.LockoutInterval != 7200 || f.LockoutRecovery != 86400 {
 		t.Errorf("facts: %+v", f)
 	}
+
 	if f.Manufacturer == "" || len(f.MissingCommands) != 0 {
 		t.Errorf("facts: %+v", f)
 	}
@@ -280,9 +307,11 @@ func TestDBusExitsWhenIdle(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("daemon did not exit when idle")
 	}
+
 	if d.owned(t) {
 		t.Fatal("name still owned")
 	}
+
 	if !strings.Contains(d.log.String(), "idle, exiting") {
 		t.Fatalf("log: %s", d.log.String())
 	}
@@ -297,17 +326,20 @@ func TestPINNotOnTheBus(t *testing.T) {
 	if err := monitor.Start(); err != nil {
 		t.Fatal(err)
 	}
+
 	time.Sleep(300 * time.Millisecond)
 	var out map[string]dbus.Variant
 	if err := d.call("MakeCredential", &out, []any{makeRequest()}, pin); err != nil {
 		t.Fatal(err)
 	}
+
 	time.Sleep(300 * time.Millisecond)
 	_ = monitor.Process.Kill()
 	_ = monitor.Wait()
 	if !strings.Contains(seen.String(), "MakeCredential") {
 		t.Fatalf("the monitor saw nothing:\n%s", seen.String())
 	}
+
 	if strings.Contains(seen.String(), pin) {
 		t.Fatal("the PIN is visible on the bus")
 	}
@@ -319,7 +351,9 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 		if cond() {
 			return
 		}
+
 		time.Sleep(10 * time.Millisecond)
 	}
+
 	t.Fatalf("timed out waiting for %s", what)
 }

@@ -62,17 +62,21 @@ func StartAuthenticator(t testing.TB, bus, pin string) *Authenticator {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() { _ = conn.Close() })
 	if err := conn.ExportMethodTable(a.methods(), dbusapi.Path, dbusapi.Interface); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := conn.Export(introspect.Introspectable(dbusapi.Introspection), dbusapi.Path, "org.freedesktop.DBus.Introspectable"); err != nil {
 		t.Fatal(err)
 	}
+
 	reply, err := conn.RequestName(dbusapi.Name, dbus.NameFlagDoNotQueue)
 	if err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
 		t.Fatalf("taking %s: %v (reply %v)", dbusapi.Name, err, reply)
 	}
+
 	return a
 }
 
@@ -91,6 +95,7 @@ func readPIN(fd dbus.UnixFD) string {
 	f := os.NewFile(uintptr(fd), "pin") //nolint:gosec // descriptors fit
 	defer func() { _ = f.Close() }()
 	b, _ := io.ReadAll(f)
+
 	return string(b)
 }
 
@@ -99,14 +104,18 @@ func (a *Authenticator) check(pin string) *dbus.Error {
 	if a.broken {
 		return fail("LockInvalid")
 	}
+
 	if a.failures >= maxFailures {
 		return fail("Blocked")
 	}
+
 	if pin != a.pin {
 		a.failures++
 		return fail("PinInvalid")
 	}
+
 	a.failures = 0
+
 	return nil
 }
 
@@ -123,6 +132,7 @@ func authData(rpID string, counter uint32) []byte {
 func (a *Authenticator) getInfo() (map[string]dbus.Variant, *dbus.Error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+
 	return map[string]dbus.Variant{
 		"pinSet":     dbus.MakeVariant(true),
 		"blocked":    dbus.MakeVariant(a.failures >= maxFailures),
@@ -155,25 +165,30 @@ func (a *Authenticator) find(rpID string, allow [][]byte) ([]map[string]dbus.Var
 	if a.broken {
 		return nil, fail("LockInvalid")
 	}
+
 	out := []map[string]dbus.Variant{}
 	for _, c := range a.creds {
 		listed := len(allow) == 0
 		for _, id := range allow {
 			listed = listed || bytes.Equal(id, c.id)
 		}
+
 		if c.rpID != rpID || !listed {
 			continue
 		}
+
 		account := c.user
 		if account == "" {
 			account = c.display
 		}
+
 		out = append(out, map[string]dbus.Variant{
 			"credentialId": dbus.MakeVariant(c.id), "account": dbus.MakeVariant(account),
 			"userName": dbus.MakeVariant(c.user), "userDisplayName": dbus.MakeVariant(c.display),
 			"rpName": dbus.MakeVariant(c.rpName),
 		})
 	}
+
 	return out, nil
 }
 
@@ -184,20 +199,24 @@ func (a *Authenticator) make(req map[string]dbus.Variant, pinFD dbus.UnixFD) (ma
 	if err := a.check(pin); err != nil {
 		return nil, err
 	}
+
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, fail("Failed")
 	}
+
 	spki, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
 	if err != nil {
 		return nil, fail("Failed")
 	}
+
 	c := credential{
 		id: randomID(), rpID: get[string](req, "rpId"), rpName: get[string](req, "rpName"), userID: get[[]byte](req, "userId"),
 		user: get[string](req, "userName"), display: get[string](req, "userDisplayName"),
 		key: key, created: time.Now(),
 	}
 	a.creds = append(a.creds, c)
+
 	return map[string]dbus.Variant{
 		"credentialId":      dbus.MakeVariant(c.id),
 		"authData":          dbus.MakeVariant(authData(c.rpID, 0)),
@@ -213,12 +232,14 @@ func (a *Authenticator) assert(req map[string]dbus.Variant, pinFD dbus.UnixFD) (
 	if err := a.check(pin); err != nil {
 		return nil, err
 	}
+
 	id, rpID := get[[]byte](req, "credentialId"), get[string](req, "rpId")
 	for i := range a.creds {
 		c := &a.creds[i]
 		if !bytes.Equal(c.id, id) || c.rpID != rpID {
 			continue
 		}
+
 		c.counter++
 		data := authData(rpID, c.counter)
 		digest := sha256.Sum256(append(data, get[[]byte](req, "clientDataHash")...))
@@ -226,11 +247,13 @@ func (a *Authenticator) assert(req map[string]dbus.Variant, pinFD dbus.UnixFD) (
 		if err != nil {
 			return nil, fail("Failed")
 		}
+
 		return map[string]dbus.Variant{
 			"credentialId": dbus.MakeVariant(id), "authData": dbus.MakeVariant(data),
 			"signature": dbus.MakeVariant(sig), "userHandle": dbus.MakeVariant(c.userID),
 		}, nil
 	}
+
 	return nil, fail("NoCredentials")
 }
 
@@ -239,6 +262,7 @@ func (a *Authenticator) setPIN(fd dbus.UnixFD) *dbus.Error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.pin = pin
+
 	return nil
 }
 
@@ -249,7 +273,9 @@ func (a *Authenticator) changePIN(oldFD, newFD dbus.UnixFD) *dbus.Error {
 	if err := a.check(oldPIN); err != nil {
 		return err
 	}
+
 	a.pin = newPIN
+
 	return nil
 }
 
@@ -261,10 +287,13 @@ func (a *Authenticator) delete(id []byte, pinFD dbus.UnixFD) *dbus.Error {
 	if i < 0 {
 		return fail("NoCredentials")
 	}
+
 	if err := a.check(pin); err != nil {
 		return err
 	}
+
 	a.creds = slices.Delete(a.creds, i, i+1)
+
 	return nil
 }
 
@@ -279,6 +308,7 @@ func (a *Authenticator) list() ([]map[string]dbus.Variant, *dbus.Error) {
 			"created": dbus.MakeVariant(c.created.Unix()),
 		})
 	}
+
 	return out, nil
 }
 
@@ -286,6 +316,7 @@ func (a *Authenticator) unblock(uint32) *dbus.Error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.failures = 0
+
 	return nil
 }
 
@@ -293,11 +324,13 @@ func (a *Authenticator) reset(uint32) *dbus.Error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.pin, a.creds, a.failures, a.broken = "", nil, 0, false
+
 	return nil
 }
 
 func randomID() []byte {
 	id := make([]byte, 16)
 	_, _ = rand.Read(id)
+
 	return id
 }

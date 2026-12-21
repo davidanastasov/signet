@@ -42,7 +42,9 @@ func deploy(t *testing.T) *deployment {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() { _ = conn.Close() })
+
 	return &deployment{bus, fakes.StartAuthenticator(t, bus, pin), dbusapi.NewClient(conn)}
 }
 
@@ -52,6 +54,7 @@ func build(t *testing.T, pkg string) string {
 	if out, err := exec.Command("go", "build", "-tags", "signettest", "-o", bin, pkg).CombinedOutput(); err != nil {
 		t.Fatalf("build %s: %v\n%s", pkg, err, out)
 	}
+
 	return bin
 }
 
@@ -79,8 +82,10 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 		if cond() {
 			return
 		}
+
 		time.Sleep(10 * time.Millisecond)
 	}
+
 	t.Fatalf("timed out waiting for %s", what)
 }
 
@@ -98,6 +103,7 @@ func TestCLI(t *testing.T) {
 		cmd := exec.Command(build(t, "../cmd/signet"), args...)
 		cmd.Env = d.env("SIGNET_PINENTRY=" + program)
 		out, err := cmd.CombinedOutput()
+
 		return string(out), err
 	}
 	cli := func(args ...string) string {
@@ -106,6 +112,7 @@ func TestCLI(t *testing.T) {
 		if err != nil {
 			t.Fatalf("signet %v: %v\n%s", args, err, out)
 		}
+
 		return out
 	}
 	created := cli("passkey", "create", rpID, "alice", "--discoverable")
@@ -113,23 +120,29 @@ func TestCLI(t *testing.T) {
 	if m == nil {
 		t.Fatalf("create: %s", created)
 	}
+
 	if out := cli("passkey", "sign", rpID, m[1], m[2]); !strings.Contains(out, "signature verifies") {
 		t.Fatalf("sign: %s", out)
 	}
+
 	// Two passkeys for the site: sign names them and asks for an ID instead of choosing.
 	other := regexp.MustCompile(`id: +(\S+)`).FindStringSubmatch(cli("passkey", "create", rpID, "bob", "--discoverable"))
 	if out, err := run("passkey", "sign", rpID); err == nil || !strings.Contains(out, m[1]) || !strings.Contains(out, other[1]) {
 		t.Fatalf("sign without an ID: %v\n%s", err, out)
 	}
+
 	if out := cli("passkey", "list"); !strings.Contains(out, rpID+"  alice") {
 		t.Fatalf("list: %s", out)
 	}
+
 	if out := cli("status"); !strings.Contains(out, "PIN       ok    set, 8 wrong PINs left\nPasskeys  info  2\nTPM       ok    set up safely\n") {
 		t.Fatalf("status: %s", out)
 	}
+
 	if out := cli("passkey", "delete", m[1]); !strings.Contains(out, "deleted: "+rpID+"  alice") {
 		t.Fatalf("delete: %s", out)
 	}
+
 	if out := cli("passkey", "list"); strings.Contains(out, m[1]) {
 		t.Fatalf("list after delete: %s", out)
 	}
@@ -146,21 +159,26 @@ func TestCLIInvalidLock(t *testing.T) {
 		cmd := exec.Command(bin, args...)
 		cmd.Env = d.env("SIGNET_PINENTRY=" + program)
 		out, err := cmd.CombinedOutput()
+
 		return string(out), err
 	}
 	const hint = "sudo signet user reset "
 	if out, err := cli("status"); err != nil || !strings.Contains(out, "no longer valid") || !strings.Contains(out, hint) {
 		t.Fatalf("status: %v\n%s", err, out)
 	}
+
 	if out, err := cli("passkey", "sign", rpID); err == nil || !strings.Contains(out, hint) {
 		t.Fatalf("sign: %v\n%s", err, out)
 	}
+
 	if out, err := cli("passkey", "list"); err != nil {
 		t.Fatalf("list: %v\n%s", err, out)
 	}
+
 	if out, err := cli(); err != nil || !strings.HasPrefix(out, "Usage: signet") {
 		t.Fatalf("no arguments: %v\n%s", err, out)
 	}
+
 	if out, err := cli("list"); err == nil || !strings.Contains(out, "Usage: signet") {
 		t.Fatalf("old command: %v\n%s", err, out)
 	}
@@ -176,23 +194,28 @@ func TestAttackRunsNativeHost(t *testing.T) {
 	if err := d.call("MakeCredential", &made, []any{makeRequest()}, pin); err != nil {
 		t.Fatal(err)
 	}
+
 	cmd := exec.Command(build(t, "../cmd/signet-host"))
 	cmd.Env = d.env("SIGNET_PINENTRY=" + program)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 	msg := `{"command":"get","origin":"https://` + rpID + `","options":{"challenge":"AAAA"}}`
 	if err := binary.Write(in, binary.NativeEndian, uint32(len(msg))); err != nil {
 		t.Fatal(err)
 	}
+
 	if _, err := in.Write([]byte(msg)); err != nil {
 		t.Fatal(err)
 	}
+
 	waitFor(t, "the dialog the attack causes", func() bool {
 		b, _ := os.ReadFile(log)
 		return strings.Contains(string(b), "GETPIN")

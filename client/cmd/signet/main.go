@@ -55,13 +55,14 @@ func main() {
 		if dbusapi.ErrorName(err) == "LockInvalid" {
 			err = errors.New(lockHint())
 		}
+
 		fmt.Fprintln(os.Stderr, "signet:", err)
 		os.Exit(1)
 	}
 }
 
 type app struct {
-	c *dbusapi.Client
+	client *dbusapi.Client
 }
 
 func (a *app) dialogs() (prompt.Pinentry, error) { return prompt.FindPinentry() }
@@ -71,16 +72,19 @@ func run(ctx context.Context, args []string) error {
 		fmt.Print(usage)
 		return nil
 	}
+
 	// The PIN passes through this process.
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 		return err
 	}
+
 	conn, err := dbus.ConnectSystemBus()
 	if err != nil {
 		return err
 	}
-	a := &app{dbusapi.NewClient(conn)}
-	defer func() { _ = a.c.Close() }()
+
+	a := &app{client: dbusapi.NewClient(conn)}
+	defer func() { _ = a.client.Close() }()
 
 	switch n := len(args); args[0] + " " + arg(args, 1) {
 	case "status ":
@@ -114,7 +118,9 @@ func run(ctx context.Context, args []string) error {
 			return a.reset(ctx, args[2])
 		}
 	}
+
 	fmt.Fprint(os.Stderr, usage)
+
 	return errors.New("bad arguments")
 }
 
@@ -123,33 +129,42 @@ func arg(args []string, i int) string {
 	if i < len(args) {
 		return args[i]
 	}
+
 	return ""
 }
 
 func (a *app) status(ctx context.Context) error {
-	info, err := a.c.Info(ctx)
+	info, err := a.client.Info(ctx)
 	if err != nil {
 		return err
 	}
+
 	pin := tpmcheck.Finding{Name: "PIN", Result: tpmcheck.OK, Value: fmt.Sprintf("set, %d wrong PINs left", info.TriesLeft)}
 	switch {
 	case !info.LockValid:
-		pin = tpmcheck.Finding{Name: "PIN", Result: tpmcheck.Fail, Value: "no longer valid",
-			Why: "Your passkeys cannot be used.", Fix: "sudo signet user reset " + userName()}
+		pin = tpmcheck.Finding{
+			Name: "PIN", Result: tpmcheck.Fail, Value: "no longer valid",
+			Why: "Your passkeys cannot be used.", Fix: "sudo signet user reset " + userName(),
+		}
 	case !info.PINSet:
 		pin = tpmcheck.Finding{Name: "PIN", Result: tpmcheck.Warn, Value: "not set", Fix: "signet pin set"}
 	case info.Blocked:
-		pin = tpmcheck.Finding{Name: "PIN", Result: tpmcheck.Fail, Value: "blocked after too many wrong PINs",
-			Fix: "sudo signet user unblock " + userName()}
+		pin = tpmcheck.Finding{
+			Name: "PIN", Result: tpmcheck.Fail, Value: "blocked after too many wrong PINs",
+			Fix: "sudo signet user unblock " + userName(),
+		}
 	}
-	list, err := a.c.List(ctx)
+
+	list, err := a.client.List(ctx)
 	if err != nil {
 		return err
 	}
-	f, err := a.c.TPMConfig(ctx)
+
+	f, err := a.client.TPMConfig(ctx)
 	if err != nil {
 		return err
 	}
+
 	tpm := tpmcheck.Finding{Name: "TPM", Result: tpmcheck.OK, Value: "set up safely"}
 	switch fails, warns := tpmcheck.Count(tpmcheck.Check(f)); {
 	case fails > 0:
@@ -157,11 +172,13 @@ func (a *app) status(ctx context.Context) error {
 	case warns > 0:
 		tpm = tpmcheck.Finding{Name: "TPM", Result: tpmcheck.Warn, Value: fmt.Sprintf("%d warnings", warns), Fix: "signet tpm"}
 	}
+
 	tpmcheck.Rows(os.Stdout, []tpmcheck.Finding{
 		pin,
 		{Name: "Passkeys", Result: tpmcheck.Info, Value: strconv.Itoa(len(list))},
 		tpm,
 	}, colorful())
+
 	return nil
 }
 
@@ -170,12 +187,13 @@ func userName() string {
 	if u, err := user.Current(); err == nil {
 		return u.Username
 	}
+
 	return "USER"
 }
 
 // colorful reports whether to color the output: on a terminal, unless NO_COLOR is set.
 func colorful() bool {
-	_, err := unix.IoctlGetTermios(int(os.Stdout.Fd()), unix.TCGETS) //nolint:gosec // descriptors fit
+	_, err := unix.IoctlGetTermios(int(os.Stdout.Fd()), unix.TCGETS)
 	return err == nil && os.Getenv("NO_COLOR") == ""
 }
 
@@ -185,13 +203,15 @@ func lockHint() string {
 }
 
 func (a *app) tpm(ctx context.Context) error {
-	f, err := a.c.TPMConfig(ctx)
+	f, err := a.client.TPMConfig(ctx)
 	if err != nil {
 		return err
 	}
+
 	if tpmcheck.Print(os.Stdout, tpmcheck.Check(f), colorful()) {
 		return errors.New("a TPM check failed")
 	}
+
 	return nil
 }
 
@@ -200,42 +220,50 @@ func (a *app) pin(ctx context.Context, what string) error {
 	if err != nil {
 		return err
 	}
+
 	switch what {
 	case "set":
 		pin, err := prompt.NewPIN(ctx, dialogs)
 		if err != nil {
 			return err
 		}
-		return a.c.SetPIN(ctx, pin)
+
+		return a.client.SetPIN(ctx, pin)
 	case "change":
 		old, err := dialogs.AskPIN(ctx, prompt.Dialog{Description: "Enter your current PIN."})
 		if err != nil {
 			return err
 		}
+
 		pin, err := prompt.NewPIN(ctx, dialogs)
 		if err != nil {
 			return err
 		}
-		return a.c.ChangePIN(ctx, old, pin)
+
+		return a.client.ChangePIN(ctx, old, pin)
 	}
+
 	return nil
 }
 
 func (a *app) list(ctx context.Context) error {
-	list, err := a.c.List(ctx)
+	list, err := a.client.List(ctx)
 	if err != nil {
 		return err
 	}
+
 	if len(list) == 0 {
 		fmt.Println("no passkeys")
 		return nil
 	}
+
 	// Errors come back from Flush: the writer only buffers.
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "CREATED\tSITE\tACCOUNT\tID")
 	for _, c := range list {
 		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", c.Created.Format("2006-01-02"), prompt.Clean(c.RPID), prompt.Clean(c.UserName), b64.EncodeToString(c.CredentialID))
 	}
+
 	return w.Flush()
 }
 
@@ -246,25 +274,30 @@ func (a *app) delete(ctx context.Context, arg string) error {
 	if err != nil {
 		return err
 	}
-	list, err := a.c.List(ctx)
+
+	list, err := a.client.List(ctx)
 	if err != nil {
 		return err
 	}
+
 	i := slices.IndexFunc(list, func(c dbusapi.Credential) bool { return bytes.Equal(c.CredentialID, id) })
 	if i < 0 {
 		return errors.New("no passkey with this ID; see signet passkey list")
 	}
+
 	dialogs, err := a.dialogs()
 	if err != nil {
 		return err
 	}
+
 	c := list[i]
 	err = prompt.Verify(ctx, dialogs, prompt.Ceremony{Delete: true, RPID: c.RPID, Account: c.UserName}, func(pin string) error {
-		return a.c.DeleteCredential(ctx, id, pin)
+		return a.client.DeleteCredential(ctx, id, pin)
 	})
 	if err == nil {
 		fmt.Printf("deleted: %s  %s\n", c.RPID, c.UserName)
 	}
+
 	return err
 }
 
@@ -274,23 +307,27 @@ func (a *app) create(ctx context.Context, args []string) error {
 	if len(args) != 2 {
 		return errors.New("use: signet passkey create <site> <account> [--discoverable]")
 	}
+
 	dialogs, err := a.dialogs()
 	if err != nil {
 		return err
 	}
+
 	request := dbusapi.MakeCredentialRequest{
 		RPID: args[0], ClientDataHash: make([]byte, 32), UserID: []byte(args[1]), UserName: args[1],
 		ResidentKey: resident, Algorithms: []int64{-7}, // ES256
 	}
 	var reg *dbusapi.Registration
 	err = prompt.Verify(ctx, dialogs, prompt.Ceremony{Register: true, RPID: args[0], Account: args[1]}, func(pin string) (err error) {
-		reg, err = a.c.MakeCredential(ctx, request, pin)
+		reg, err = a.client.MakeCredential(ctx, request, pin)
 		return err
 	})
 	if err != nil {
 		return err
 	}
+
 	fmt.Printf("id:     %s\npubkey: %s\n", b64.EncodeToString(reg.CredentialID), b64.EncodeToString(reg.PublicKey))
+
 	return nil
 }
 
@@ -302,59 +339,74 @@ func (a *app) sign(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+
 		allow = append(allow, id)
 	}
-	found, err := a.c.Find(ctx, rpID, allow)
+
+	found, err := a.client.Find(ctx, rpID, allow)
 	if err != nil {
 		return err
 	}
+
 	if len(found) == 0 {
 		return errors.New("no passkey for this site")
 	}
+
 	if len(found) > 1 {
 		w := tabwriter.NewWriter(os.Stderr, 0, 0, 2, ' ', 0)
 		_, _ = fmt.Fprintln(w, "ACCOUNT\tID")
 		for _, f := range found {
 			_, _ = fmt.Fprintf(w, "%s\t%s\n", prompt.Clean(f.Name), b64.EncodeToString(f.CredentialID))
 		}
+
 		_ = w.Flush()
+
 		return errors.New("several passkeys for this site; name one: signet passkey sign <site> <id>")
 	}
+
 	dialogs, err := a.dialogs()
 	if err != nil {
 		return err
 	}
+
 	var hash [32]byte
 	if _, err := rand.Read(hash[:]); err != nil {
 		return err
 	}
+
 	request := dbusapi.GetAssertionRequest{RPID: rpID, ClientDataHash: hash[:], CredentialID: found[0].CredentialID}
 	var got *dbusapi.Assertion
 	err = prompt.Verify(ctx, dialogs, prompt.Ceremony{RPID: rpID, Account: found[0].Name}, func(pin string) (err error) {
-		got, err = a.c.GetAssertion(ctx, request, pin)
+		got, err = a.client.GetAssertion(ctx, request, pin)
 		return err
 	})
 	if err != nil {
 		return err
 	}
+
 	fmt.Printf("id:        %s\nuser:      %s\nsignature: %s\n", b64.EncodeToString(got.CredentialID), got.UserHandle, b64.EncodeToString(got.Signature))
 	if len(args) < 3 {
 		return nil
 	}
+
 	der, err := b64.DecodeString(args[2])
 	if err != nil {
 		return err
 	}
+
 	key, err := x509.ParsePKIXPublicKey(der)
 	if err != nil {
 		return err
 	}
+
 	pub, ok := key.(*ecdsa.PublicKey)
 	digest := sha256.Sum256(append(got.AuthData, hash[:]...))
 	if !ok || !ecdsa.VerifyASN1(pub, digest[:], got.Signature) {
 		return errors.New("signature does NOT verify")
 	}
+
 	fmt.Println("signature verifies")
+
 	return nil
 }
 
@@ -363,7 +415,8 @@ func (a *app) unblock(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	return a.c.Unblock(ctx, uid)
+
+	return a.client.Unblock(ctx, uid)
 }
 
 // reset asks on the terminal, because root may have no desktop for a dialog.
@@ -372,15 +425,19 @@ func (a *app) reset(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+
 	fmt.Printf("This deletes the PIN and every passkey of %s (uid %d). Sites are not told.\nType yes to go on: ", name, uid)
 	answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 	if strings.TrimSpace(answer) != "yes" {
 		return errors.New("not reset")
 	}
-	if err := a.c.Reset(ctx, uid); err != nil {
+
+	if err := a.client.Reset(ctx, uid); err != nil {
 		return err
 	}
+
 	fmt.Println("reset; the user can set a new PIN")
+
 	return nil
 }
 
@@ -391,9 +448,11 @@ func lookupUID(name string) (uint32, error) {
 		if err != nil {
 			return 0, err
 		}
+
 		if uid, err = strconv.ParseUint(u.Uid, 10, 32); err != nil {
 			return 0, err
 		}
 	}
+
 	return uint32(uid), nil
 }

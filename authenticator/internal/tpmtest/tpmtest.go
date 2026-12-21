@@ -30,15 +30,18 @@ func Start(t testing.TB) *SWTPM {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	s, err := Launch(dir)
 	if err != nil {
 		_ = os.RemoveAll(dir)
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() {
 		s.Stop()
 		_ = os.RemoveAll(dir)
 	})
+
 	return s
 }
 
@@ -46,6 +49,7 @@ func Start(t testing.TB) *SWTPM {
 func Launch(dir string) (*SWTPM, error) {
 	s := &SWTPM{dir: dir, sock: filepath.Join(dir, "sock")}
 	s.Path = "unix:" + s.sock
+
 	return s, s.run()
 }
 
@@ -64,6 +68,7 @@ func (s *SWTPM) run() error {
 	if err := os.MkdirAll(state, 0o700); err != nil {
 		return err
 	}
+
 	s.cmd = exec.Command("swtpm", "socket", "--tpm2",
 		"--tpmstate", "dir="+state,
 		"--server", "type=unixio,path="+s.sock,
@@ -75,13 +80,17 @@ func (s *SWTPM) run() error {
 	if err := s.cmd.Start(); err != nil {
 		return fmt.Errorf("start swtpm (is it installed?): %w", err)
 	}
+
 	for range 200 {
 		if conn, err := net.Dial("unix", s.sock); err == nil {
 			return conn.Close()
 		}
+
 		time.Sleep(10 * time.Millisecond)
 	}
+
 	s.Stop()
+
 	return fmt.Errorf("swtpm did not come up on %s", s.sock)
 }
 
@@ -90,6 +99,7 @@ func (s *SWTPM) Stop() {
 	if s.cmd == nil || s.cmd.Process == nil {
 		return
 	}
+
 	_ = s.cmd.Process.Kill()
 	_, _ = s.cmd.Process.Wait()
 	s.cmd = nil

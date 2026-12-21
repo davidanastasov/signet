@@ -25,6 +25,7 @@ func open(t *testing.T, s *tpmtest.SWTPM) *tpm.TPM {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	return dev
 }
 
@@ -37,10 +38,12 @@ func setup(t *testing.T) (*tpmtest.SWTPM, *tpm.TPM, *tpm.Lock, *tpm.Wrapped, *ec
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	key, pub, err := dev.NewKey(pin, rpA)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	return sw, dev, pin, key, pub
 }
 
@@ -52,6 +55,7 @@ func TestSignatureVerifies(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		if !ecdsa.VerifyASN1(pub, digest[:], sig) {
 			t.Fatal("signature does not verify")
 		}
@@ -60,6 +64,7 @@ func TestSignatureVerifies(t *testing.T) {
 	for range 10 {
 		check()
 	}
+
 	sw.Reboot(t)
 	check()
 }
@@ -70,6 +75,7 @@ func TestKeysAreDistinct(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if pub.Equal(pub2) {
 		t.Fatal("two keys share a public key")
 	}
@@ -82,14 +88,17 @@ func TestBlobFailsOnOtherTPM(t *testing.T) {
 	if _, err := other.Sign(pin, rightPIN, *key, rpA, digest); !errors.Is(err, tpm.ErrDifferentTPM) {
 		t.Fatalf("want ErrDifferentTPM, got %v", err)
 	}
+
 	// Ignoring the pinned SRK name, the blob itself must also be rejected.
 	otherPIN, err := other.NewLock(rightPIN)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if _, err := other.Sign(otherPIN, rightPIN, *key, rpA, digest); !errors.Is(err, tpm.ErrInvalidBlob) {
 		t.Fatalf("want ErrInvalidBlob, got %v", err)
 	}
+
 	moved := *pin
 	moved.SRKName = otherPIN.SRKName
 	if err := other.CheckPIN(&moved, rightPIN); !errors.Is(err, tpm.ErrInvalidBlob) {
@@ -102,6 +111,7 @@ func TestTamperedBlobFails(t *testing.T) {
 	flip := func(b []byte, i int) []byte {
 		c := bytes.Clone(b)
 		c[i] ^= 1
+
 		return c
 	}
 	for i := 0; i < len(key.Private); i += 7 {
@@ -110,12 +120,14 @@ func TestTamperedBlobFails(t *testing.T) {
 			t.Fatalf("private byte %d: want ErrInvalidBlob, got %v", i, err)
 		}
 	}
+
 	for i := range key.Public {
 		bad := tpm.Wrapped{Private: key.Private, Public: flip(key.Public, i)}
 		if _, err := dev.Sign(pin, rightPIN, bad, rpA, digest); err == nil {
 			t.Fatalf("public byte %d: tampered key signed", i)
 		}
 	}
+
 	// A failed load must not count as a PIN failure.
 	if l, err := dev.Lockout(); err != nil || l.Failed != 0 {
 		t.Fatalf("lockout = %+v, %v", l, err)
@@ -127,6 +139,7 @@ func TestKeyIsBoundToRelyingParty(t *testing.T) {
 	if !tpm.KeyMatches(pin, *key, rpA) || tpm.KeyMatches(pin, *key, rpB) {
 		t.Fatal("KeyMatches is wrong")
 	}
+
 	// Even with the right PIN, the TPM itself refuses.
 	if _, err := dev.Sign(pin, rightPIN, *key, rpB, digest); !errors.Is(err, tpm.ErrPolicy) {
 		t.Fatalf("want ErrPolicy, got %v", err)
@@ -139,6 +152,7 @@ func TestKeyNeedsItsOwnPINObject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	// Same TPM, but the attacker chose this PIN object's PIN.
 	if _, err := dev.Sign(attacker, wrongPIN, *key, rpA, digest); !errors.Is(err, tpm.ErrPolicy) {
 		t.Fatalf("want ErrPolicy, got %v", err)
@@ -151,17 +165,21 @@ func TestWrongPINCountsAndLocksOut(t *testing.T) {
 	if err != nil || before.Max == 0 {
 		t.Fatalf("lockout = %+v, %v", before, err)
 	}
+
 	if _, err := dev.Sign(pin, wrongPIN, *key, rpA, digest); !errors.Is(err, tpm.ErrWrongPIN) {
 		t.Fatalf("want ErrWrongPIN, got %v", err)
 	}
+
 	if l, _ := dev.Lockout(); l.Failed != before.Failed+1 {
 		t.Fatalf("failure not counted: %+v", l)
 	}
+
 	for i := uint32(1); i < before.Max; i++ {
 		if err := dev.CheckPIN(pin, wrongPIN); !errors.Is(err, tpm.ErrWrongPIN) {
 			t.Fatalf("attempt %d: want ErrWrongPIN, got %v", i, err)
 		}
 	}
+
 	locked := func() {
 		t.Helper()
 		if _, err := dev.Sign(pin, rightPIN, *key, rpA, digest); !errors.Is(err, tpm.ErrLockout) {
@@ -199,27 +217,33 @@ func TestRotateKeepsKeysAndRefusesRollback(t *testing.T) {
 	if _, err := dev.Rotate(old, wrongPIN, newPIN, keep(&pending)); !errors.Is(err, tpm.ErrWrongPIN) || pending != nil {
 		t.Fatalf("want ErrWrongPIN and nothing saved, got %v", err)
 	}
+
 	changed, err := dev.Rotate(old, rightPIN, newPIN, keep(&pending))
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if changed.Epoch != old.Epoch+1 || pending == nil || pending.Epoch != changed.Epoch {
 		t.Fatalf("epoch %d -> %d, pending %+v", old.Epoch, changed.Epoch, pending)
 	}
+
 	mustSign(t, dev, changed, newPIN, key, pub)
 	if err := dev.CheckPIN(changed, rightPIN); !errors.Is(err, tpm.ErrWrongPIN) {
 		t.Fatalf("old PIN: want ErrWrongPIN, got %v", err)
 	}
+
 	for _, auth := range [][]byte{rightPIN, newPIN} {
 		if _, err := dev.Sign(old, auth, *key, rpA, digest); !errors.Is(err, tpm.ErrLockInvalid) {
 			t.Fatalf("old lock put back: want ErrLockInvalid, got %v", err)
 		}
 	}
+
 	// The same PIN again still rotates.
 	again, err := dev.Rotate(changed, newPIN, newPIN, keep(&pending))
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	mustSign(t, dev, again, newPIN, key, pub)
 	if err := dev.CheckPIN(changed, newPIN); !errors.Is(err, tpm.ErrLockInvalid) {
 		t.Fatalf("lock of the last epoch: want ErrLockInvalid, got %v", err)
@@ -233,11 +257,13 @@ func TestCompleteAfterCrash(t *testing.T) {
 	if _, err := dev.Rotate(old, rightPIN, newPIN, keep(&pending)); err != nil {
 		t.Fatal(err)
 	}
+
 	sw.Reboot(t)
 	done, err := dev.Complete(old, pending)
 	if err != nil || done == nil {
 		t.Fatalf("complete: %v, %v", done, err)
 	}
+
 	mustSign(t, dev, done, newPIN, key, pub)
 }
 
@@ -250,10 +276,12 @@ func TestCompleteBeforeIncrement(t *testing.T) {
 	if !errors.Is(err, crash) {
 		t.Fatalf("want the crash, got %v", err)
 	}
+
 	done, err := dev.Complete(old, pending)
 	if err != nil || done != nil {
 		t.Fatalf("complete: want nothing to do, got %v, %v", done, err)
 	}
+
 	mustSign(t, dev, old, rightPIN, key, pub)
 }
 
@@ -263,26 +291,33 @@ func TestCheckLock(t *testing.T) {
 	if err := dev.CheckLock(old); err != nil {
 		t.Fatalf("live lock: %v", err)
 	}
+
 	before, err := dev.Lockout()
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	changed, err := dev.Rotate(old, rightPIN, newPIN, keep(new(*tpm.Pending)))
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if err := dev.CheckLock(changed); err != nil {
 		t.Fatalf("rotated lock: %v", err)
 	}
+
 	if err := dev.CheckLock(old); !errors.Is(err, tpm.ErrLockInvalid) {
 		t.Fatalf("lock of the last epoch: want ErrLockInvalid, got %v", err)
 	}
+
 	if err := dev.DeleteLock(changed); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := dev.CheckLock(changed); !errors.Is(err, tpm.ErrLockInvalid) {
 		t.Fatalf("counter deleted: want ErrLockInvalid, got %v", err)
 	}
+
 	if after, err := dev.Lockout(); err != nil || after.Failed != before.Failed {
 		t.Fatalf("lockout counter moved: %+v -> %+v, %v", before, after, err)
 	}
@@ -294,12 +329,15 @@ func TestLocksGetTheirOwnCounters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if first.Handle == second.Handle || first.Handle < uint32(tpm.EpochFirst) || second.Handle > uint32(tpm.EpochLast) {
 		t.Fatalf("handles %#x and %#x", first.Handle, second.Handle)
 	}
+
 	if err := dev.CheckPIN(first, rightPIN); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := dev.CheckPIN(second, wrongPIN); err != nil {
 		t.Fatal(err)
 	}
@@ -312,29 +350,36 @@ func TestDeleteLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	// A lock that names another user's counter: that counter is left alone.
 	forged := *l
 	forged.Handle = other.Handle
 	if err := dev.DeleteLock(&forged); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := dev.CheckPIN(other, wrongPIN); err != nil {
 		t.Fatalf("another user's counter was touched: %v", err)
 	}
+
 	if err := dev.DeleteLock(l); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := dev.DeleteLock(l); err != nil {
 		t.Fatalf("second delete: %v", err)
 	}
+
 	if _, err := dev.Sign(l, rightPIN, *key, rpA, digest); !errors.Is(err, tpm.ErrLockInvalid) {
 		t.Fatalf("want ErrLockInvalid, got %v", err)
 	}
+
 	// The freed handle is used again.
 	again, err := dev.NewLock(rightPIN)
 	if err != nil || again.Handle != l.Handle {
 		t.Fatalf("new lock: %v, %v", again, err)
 	}
+
 	if _, err := dev.Sign(again, rightPIN, *key, rpA, digest); !errors.Is(err, tpm.ErrPolicy) {
 		t.Fatalf("old key under a new lock: want ErrPolicy, got %v", err)
 	}

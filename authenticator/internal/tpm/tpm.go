@@ -49,6 +49,7 @@ func (l Lockout) Remaining() uint32 {
 	if l.Failed >= l.Max {
 		return 0
 	}
+
 	return l.Max - l.Failed
 }
 
@@ -67,11 +68,13 @@ func New(path string) (*TPM, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	t := &TPM{path: path, open: func() (transport.TPMCloser, error) { return openPath(path) }}
 	conn, err := t.open()
 	if err != nil {
 		return nil, err
 	}
+
 	return t, conn.Close()
 }
 
@@ -96,7 +99,9 @@ func (s srk) withSession(auth []byte, fn func(tpm2.Session) error, opts ...tpm2.
 	if err != nil {
 		return fmt.Errorf("start session: %w", err)
 	}
+
 	defer func() { _ = done() }()
+
 	return fn(session)
 }
 
@@ -107,6 +112,7 @@ func (s srk) withObject(w Wrapped, fn func(tpm2.TPMHandle, tpm2.TPM2BName) error
 		return err
 	}
 	defer flush(s.conn, o.handle)
+
 	return fn(o.handle, o.name)
 }
 
@@ -118,7 +124,9 @@ func (t *TPM) withConn(fn func(transport.TPM) error) (err error) {
 	if err != nil {
 		return err
 	}
+
 	defer func() { err = errors.Join(err, conn.Close()) }()
+
 	return fn(conn)
 }
 
@@ -143,16 +151,19 @@ func deriveSRK(conn transport.TPM, wantName []byte, fn func(srk) error) error {
 	if wantName != nil && !bytes.Equal(wantName, rsp.Name.Buffer) {
 		return ErrDifferentTPM
 	}
+
 	pub, err := rsp.OutPublic.Contents()
 	if err != nil {
 		return fmt.Errorf("parse storage key: %w", err)
 	}
+
 	// The salt is encrypted to this public key, so check that it really is the
 	// key the (pinned) name describes.
 	name, err := tpm2.ObjectName(pub)
 	if err != nil || !bytes.Equal(name.Buffer, rsp.Name.Buffer) {
 		return errors.New("storage key name does not match its public area")
 	}
+
 	return fn(srk{conn, rsp.ObjectHandle, rsp.Name, *pub})
 }
 
@@ -165,6 +176,7 @@ func (t *TPM) NewKey(l *Lock, policyRef [32]byte) (*Wrapped, *ecdsa.PublicKey, e
 	if err != nil {
 		return nil, nil, err
 	}
+
 	var key *Wrapped
 	var public *ecdsa.PublicKey
 	err = t.withSRK(l.SRKName, func(s srk) error {
@@ -176,18 +188,23 @@ func (t *TPM) NewKey(l *Lock, policyRef [32]byte) (*Wrapped, *ecdsa.PublicKey, e
 			if err != nil {
 				return fmt.Errorf("create signing key: %w", mapError(err))
 			}
+
 			pub, err := rsp.OutPublic.Contents()
 			if err != nil {
 				return fmt.Errorf("parse signing key: %w", err)
 			}
+
 			public, err = ecdsaPublic(pub)
 			if err != nil {
 				return err
 			}
+
 			key = &Wrapped{Private: rsp.OutPrivate.Buffer, Public: rsp.OutPublic.Bytes()}
+
 			return nil
 		})
 	})
+
 	return key, public, err
 }
 
@@ -199,11 +216,14 @@ func KeyMatches(l *Lock, key Wrapped, policyRef [32]byte) bool {
 	if err != nil {
 		return false
 	}
+
 	pub, err := tpm2.Unmarshal[tpm2.TPMTPublic](key.Public)
 	if err != nil {
 		return false
 	}
+
 	want := keyTemplate(policy)
+
 	return pub.Type == want.Type && pub.NameAlg == want.NameAlg &&
 		pub.ObjectAttributes == want.ObjectAttributes &&
 		bytes.Equal(pub.AuthPolicy.Buffer, policy)
@@ -216,6 +236,7 @@ func (t *TPM) Sign(l *Lock, auth []byte, key Wrapped, policyRef, digest [32]byte
 	if err := checkAuth(auth); err != nil {
 		return nil, err
 	}
+
 	var der []byte
 	err := t.withSRK(l.SRKName, func(s srk) error {
 		return s.withPIN(l, func(a loaded) error {
@@ -225,11 +246,13 @@ func (t *TPM) Sign(l *Lock, auth []byte, key Wrapped, policyRef, digest [32]byte
 				if err != nil {
 					return fmt.Errorf("start policy session: %w", err)
 				}
+
 				defer func() { _ = done() }()
 
 				if err := s.proveSecret(policy, a, auth, policyRef[:]); err != nil {
 					return err
 				}
+
 				rsp, err := tpm2.Sign{
 					KeyHandle:  tpm2.AuthHandle{Handle: keyHandle, Name: keyName, Auth: policy},
 					Digest:     tpm2.TPM2BDigest{Buffer: digest[:]},
@@ -238,18 +261,22 @@ func (t *TPM) Sign(l *Lock, auth []byte, key Wrapped, policyRef, digest [32]byte
 				if err != nil {
 					return fmt.Errorf("sign: %w", mapError(err))
 				}
+
 				sig, err := rsp.Signature.Signature.ECDSA()
 				if err != nil {
 					return fmt.Errorf("parse signature: %w", err)
 				}
+
 				der, err = asn1.Marshal(struct{ R, S *big.Int }{
 					new(big.Int).SetBytes(sig.SignatureR.Buffer),
 					new(big.Int).SetBytes(sig.SignatureS.Buffer),
 				})
+
 				return err
 			})
 		})
 	})
+
 	return der, err
 }
 
@@ -262,6 +289,7 @@ func (t *TPM) Lockout() (Lockout, error) {
 	if err != nil {
 		return Lockout{}, err
 	}
+
 	defer func() { _ = conn.Close() }()
 
 	rsp, err := tpm2.GetCapability{
@@ -272,10 +300,12 @@ func (t *TPM) Lockout() (Lockout, error) {
 	if err != nil {
 		return Lockout{}, fmt.Errorf("read lockout state: %w", err)
 	}
+
 	props, err := rsp.CapabilityData.Data.TPMProperties()
 	if err != nil {
 		return Lockout{}, err
 	}
+
 	var l Lockout
 	for _, p := range props.TPMProperty {
 		switch p.Property {
@@ -285,6 +315,7 @@ func (t *TPM) Lockout() (Lockout, error) {
 			l.Max = p.Value
 		}
 	}
+
 	return l, nil
 }
 
@@ -294,10 +325,12 @@ func keyPolicy(l *Lock, policyRef [32]byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse PIN object: %w", err)
 	}
+
 	name, err := tpm2.ObjectName(pub)
 	if err != nil {
 		return nil, err
 	}
+
 	return policyDigest(tpm2.PolicySecret{
 		AuthHandle: tpm2.NamedHandle{Name: *name},
 		PolicyRef:  tpm2.TPM2BNonce{Buffer: policyRef[:]},
@@ -333,10 +366,12 @@ func ecdsaPublic(pub *tpm2.TPMTPublic) (*ecdsa.PublicKey, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	point, err := pub.Unique.ECC()
 	if err != nil {
 		return nil, err
 	}
+
 	return tpm2.ECDSAPub(parms, point)
 }
 
@@ -347,9 +382,11 @@ func checkAuth(auth []byte) error {
 	if len(auth) != AuthSize {
 		return fmt.Errorf("authorization value must be %d bytes, got %d", AuthSize, len(auth))
 	}
+
 	if bytes.IndexByte(auth, 0) >= 0 {
 		return errors.New("authorization value must not contain zero bytes")
 	}
+
 	return nil
 }
 
@@ -381,5 +418,6 @@ func mapLoadError(err error) error {
 	if errors.As(err, &fmt1) {
 		return fmt.Errorf("%w (%w)", ErrInvalidBlob, err)
 	}
+
 	return mapError(err)
 }

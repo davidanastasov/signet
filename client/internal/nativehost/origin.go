@@ -20,6 +20,7 @@ func checkRPID(origin, rpID string) (string, error) {
 	if err != nil || u.Scheme+"://"+u.Host != origin {
 		return "", errSecurity // has a path, user info, or is malformed
 	}
+
 	host := u.Hostname()
 	switch {
 	case u.Scheme == "https":
@@ -27,18 +28,23 @@ func checkRPID(origin, rpID string) (string, error) {
 	default:
 		return "", errSecurity
 	}
+
 	if _, err := netip.ParseAddr(host); err == nil || host == "" || host != strings.ToLower(host) || strings.HasSuffix(host, ".") {
 		return "", errSecurity
 	}
+
 	if rpID == "" || rpID == host {
 		return host, nil
 	}
+
 	if !strings.HasSuffix(host, "."+rpID) {
 		return "", errSecurity
 	}
+
 	// EffectiveTLDPlusOne fails exactly when rpID is itself a public suffix.
 	if _, err := publicsuffix.EffectiveTLDPlusOne(rpID); err != nil {
 		return "", errSecurity
 	}
+
 	return rpID, nil
 }

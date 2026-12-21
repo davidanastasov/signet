@@ -17,6 +17,7 @@ func TestMethodsMatchXML(t *testing.T) {
 	if err := xml.Unmarshal([]byte(dbusapi.Introspection), &node); err != nil {
 		t.Fatal(err)
 	}
+
 	var want []string
 	for _, i := range node.Interfaces {
 		if i.Name == dbusapi.Interface {
@@ -25,6 +26,7 @@ func TestMethodsMatchXML(t *testing.T) {
 			}
 		}
 	}
+
 	got := slices.Collect(maps.Keys((&Authenticator{}).methods()))
 	slices.Sort(want)
 	slices.Sort(got)

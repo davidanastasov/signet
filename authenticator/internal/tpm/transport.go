@@ -30,10 +30,12 @@ func resolvePath(spec string) (string, error) {
 	if spec != "" {
 		return spec, nil
 	}
+
 	// Tests must never reach the real TPM, so a test binary never looks for one.
 	if testing.Testing() {
 		return "", errors.New("no TPM selected: tests must name a software TPM")
 	}
+
 	return detect(sysTPMRM)
 }
 
@@ -45,12 +47,14 @@ func detect(dir string) (string, error) {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", fmt.Errorf("look for a TPM: %w", err)
 	}
+
 	var found []string
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), "tpmrm") {
 			found = append(found, "/dev/"+e.Name())
 		}
 	}
+
 	switch len(found) {
 	case 0:
 		return "", errors.New("no TPM found: set TPM_PATH to /dev/tpmrmN, unix:<socket> or tcp:<host:port>")
@@ -94,11 +98,14 @@ func dialSocket(network, addr string) (transport.TPMCloser, error) {
 		if !errors.Is(err, syscall.EAGAIN) {
 			break
 		}
+
 		time.Sleep(10 * time.Millisecond)
 	}
+
 	if err != nil {
 		return nil, fmt.Errorf("connect to TPM simulator: %w", err)
 	}
+
 	return &socketTPM{conn}, nil
 }
 
@@ -110,11 +117,14 @@ func (s *socketTPM) Send(cmd []byte) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+
 		if rc := binary.BigEndian.Uint32(rsp[6:10]); rc != rcRetry && rc != rcTesting {
 			return rsp, nil
 		}
+
 		time.Sleep(20 * time.Millisecond)
 	}
+
 	return nil, errors.New("TPM kept answering retry")
 }
 
@@ -127,23 +137,28 @@ func (s *socketTPM) send(cmd []byte) ([]byte, error) {
 	if err := s.conn.SetDeadline(time.Now().Add(60 * time.Second)); err != nil {
 		return nil, err
 	}
+
 	if _, err := s.conn.Write(cmd); err != nil {
 		return nil, fmt.Errorf("send TPM command: %w", err)
 	}
+
 	// Header: tag (2) | total size (4) | response code (4).
 	var header [10]byte
 	if _, err := io.ReadFull(s.conn, header[:]); err != nil {
 		return nil, fmt.Errorf("read TPM response: %w", err)
 	}
+
 	size := binary.BigEndian.Uint32(header[2:6])
 	if size < uint32(len(header)) || size > maxResponse {
 		return nil, fmt.Errorf("TPM response has invalid size %d", size)
 	}
+
 	rsp := make([]byte, size)
 	copy(rsp, header[:])
 	if _, err := io.ReadFull(s.conn, rsp[len(header):]); err != nil {
 		return nil, fmt.Errorf("read TPM response body: %w", err)
 	}
+
 	return rsp, nil
 }
 

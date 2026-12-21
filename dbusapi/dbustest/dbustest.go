@@ -25,18 +25,22 @@ func StartBus(t testing.TB) string {
 	if err := os.WriteFile(conf, Config, 0o600); err != nil {
 		t.Fatal(err)
 	}
+
 	cmd := exec.Command("dbus-daemon", "--config-file="+conf, "--nofork", "--print-address")
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 	addr, err := bufio.NewReader(out).ReadString('\n')
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	return strings.TrimSpace(addr)
 }

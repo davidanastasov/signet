@@ -22,15 +22,18 @@ func lockWithKey(t *testing.T, auth []byte) (*tpmtest.SWTPM, *TPM, *Lock, *Wrapp
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	l, err := dev.NewLock(auth)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	rp := sha256.Sum256([]byte("a.example"))
 	key, _, err := dev.NewKey(l, rp)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	return sw, dev, l, key, rp
 }
 
@@ -48,13 +51,16 @@ func TestAttackRecreateEpoch(t *testing.T) {
 			if err != nil {
 				return err
 			}
+
 			if err := undefine(conn, h, old.NVName); err != nil {
 				return err
 			}
+
 			_, err = tpm2.NVDefineSpace{
 				AuthHandle: tpm2.AuthHandle{Handle: tpm2.TPMRHOwner, Auth: tpm2.PasswordAuth(nil)},
 				PublicInfo: tpm2.New2B(pub),
 			}.Execute(conn)
+
 			return err
 		})
 		if err != nil {
@@ -75,12 +81,15 @@ func TestAttackRecreateEpoch(t *testing.T) {
 			if err := incrementWith(conn, h, auth); err != nil {
 				return err
 			}
+
 			_, v, err = readEpoch(conn, h)
+
 			return err
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		return v
 	}
 
@@ -90,22 +99,27 @@ func TestAttackRecreateEpoch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	redefine(same)
 	if _, err := dev.Sign(l, auth, *key, rp, rp); !errors.Is(err, ErrLockInvalid) {
 		t.Fatalf("E defined again, not incremented: want ErrLockInvalid, got %v", err)
 	}
+
 	if err := dev.CheckLock(l); !errors.Is(err, ErrLockInvalid) {
 		t.Fatalf("E defined again, not incremented, CheckLock: want ErrLockInvalid, got %v", err)
 	}
+
 	asWas := increment(func(conn transport.TPM) (tpm2.Session, func(), error) {
 		return policy(conn, nil, commandCode(conn, tpm2.TPMCCNVIncrement))
 	})
 	if asWas <= l.Epoch {
 		t.Fatalf("E defined again reached the old epoch: %d <= %d", asWas, l.Epoch)
 	}
+
 	if _, err := dev.Sign(l, auth, *key, rp, rp); !errors.Is(err, ErrLockInvalid) {
 		t.Fatalf("E defined again and incremented: want ErrLockInvalid, got %v", err)
 	}
+
 	if err := dev.CheckLock(l); !errors.Is(err, ErrLockInvalid) {
 		t.Fatalf("E defined again and incremented, CheckLock: want ErrLockInvalid, got %v", err)
 	}
@@ -119,9 +133,11 @@ func TestAttackRecreateEpoch(t *testing.T) {
 	if v <= l.Epoch {
 		t.Fatalf("root's counter reached the old epoch: %d <= %d", v, l.Epoch)
 	}
+
 	if _, err := dev.Sign(l, auth, *key, rp, rp); !errors.Is(err, ErrLockInvalid) {
 		t.Fatalf("root's own counter: want ErrLockInvalid, got %v", err)
 	}
+
 	if err := dev.CheckLock(l); !errors.Is(err, ErrLockInvalid) {
 		t.Fatalf("root's own counter, CheckLock: want ErrLockInvalid, got %v", err)
 	}
@@ -140,21 +156,26 @@ func TestAttackRecreateEpoch(t *testing.T) {
 		if err != nil {
 			return err
 		}
+
 		_, v, err := readEpoch(conn, h)
 		if err == nil && v != l.Epoch {
 			err = fmt.Errorf("wrote %d, read %d", l.Epoch, v)
 		}
+
 		return err
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if _, err := dev.Sign(l, auth, *key, rp, rp); !errors.Is(err, ErrLockInvalid) {
 		t.Fatalf("ordinary index holding k: want ErrLockInvalid, got %v", err)
 	}
+
 	if err := dev.CheckLock(l); !errors.Is(err, ErrLockInvalid) {
 		t.Fatalf("ordinary index holding k, CheckLock: want ErrLockInvalid, got %v", err)
 	}
+
 	fmt.Printf("EVAL\t6b-recreate-epoch\tdestroys only\tE deleted and defined again (as it was, value %d; with root's rules, value %d; both > epoch %d; as an ordinary index holding %d): the passkeys are lost, never opened\n", asWas, v, l.Epoch, l.Epoch)
 }
 
@@ -166,12 +187,15 @@ func TestAttackIncrementOnlyDestroys(t *testing.T) {
 	if err := dev.withConn(func(conn transport.TPM) error { return incrementEpoch(conn, tpm2.TPMHandle(l.Handle)) }); err != nil {
 		t.Fatal(err)
 	}
+
 	if _, err := dev.Sign(l, auth, *key, rp, rp); !errors.Is(err, ErrLockInvalid) {
 		t.Fatalf("after an outside increment: want ErrLockInvalid, got %v", err)
 	}
+
 	if err := dev.CheckLock(l); !errors.Is(err, ErrLockInvalid) {
 		t.Fatalf("after an outside increment, CheckLock: want ErrLockInvalid, got %v", err)
 	}
+
 	fmt.Printf("EVAL\t6e-increment\tdestroys only\tE incremented by someone else, without the PIN: the lock dies, the passkeys are lost, never opened\n")
 }
 
@@ -182,6 +206,7 @@ func nvName(t *testing.T, pub tpm2.TPMSNVPublic) tpm2.TPM2BName {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	return *name
 }
 
@@ -195,13 +220,16 @@ func TestAttackNewLockOldPasskeys(t *testing.T) {
 	if err := dev.DeleteLock(l); err != nil {
 		t.Fatal(err)
 	}
+
 	mine, err := dev.NewLock(rootPIN)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if _, err := dev.Sign(mine, rootPIN, *key, rp, rp); !errors.Is(err, ErrPolicy) {
 		t.Fatalf("old passkey, root's lock: want ErrPolicy, got %v", err)
 	}
+
 	fmt.Printf("EVAL\t6c-new-lock\tblocked\ta new lock with root's own PIN does not open passkeys made under the old one\n")
 }
 
@@ -221,29 +249,35 @@ func TestAttackKeptLoaded(t *testing.T) {
 			if err == nil {
 				saved, pinName = rsp.Context, a.name
 			}
+
 			return err
 		})
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	rotated, err := dev.Rotate(l, oldPIN, newPIN, func(*Pending) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	// Made after the change, so it names the same A.
 	later, _, err := dev.NewKey(rotated, rp)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	signWithKept := func(pin []byte, key *Wrapped) error {
 		return dev.withSRK(l.SRKName, func(s srk) error {
 			rsp, err := tpm2.ContextLoad{Context: saved}.Execute(s.conn)
 			if err != nil {
 				return err
 			}
+
 			a := loaded{rsp.LoadedHandle, pinName}
 			defer flush(s.conn, a.handle)
+
 			return s.withObject(*key, func(kh tpm2.TPMHandle, kn tpm2.TPM2BName) error {
 				sess, done, err := policy(s.conn, nil)
 				if err != nil {
@@ -253,11 +287,13 @@ func TestAttackKeptLoaded(t *testing.T) {
 				if err := s.proveSecret(sess, a, pin, rp[:]); err != nil {
 					return err
 				}
+
 				_, err = tpm2.Sign{
 					KeyHandle:  tpm2.AuthHandle{Handle: kh, Name: kn, Auth: sess},
 					Digest:     tpm2.TPM2BDigest{Buffer: rp[:]},
 					Validation: tpm2.TPMTTKHashCheck{Tag: tpm2.TPMSTHashCheck, Hierarchy: tpm2.TPMRHNull},
 				}.Execute(s.conn)
+
 				return err
 			})
 		})
@@ -268,15 +304,18 @@ func TestAttackKeptLoaded(t *testing.T) {
 			t.Fatalf("kept copy with PIN %q: want ErrWrongPIN, got %v", pin[:1], err)
 		}
 	}
+
 	// With the old PIN it opens every key naming A, also one made after the change.
 	for _, k := range []*Wrapped{key, later} {
 		if err := signWithKept(oldPIN, k); err != nil {
 			t.Fatalf("the documented limit no longer holds: %v", err)
 		}
 	}
+
 	sw.Reboot(t)
 	if err := signWithKept(oldPIN, key); err == nil {
 		t.Fatal("the kept PIN object still signs after a reboot")
 	}
+
 	fmt.Printf("EVAL\t6d-kept-loaded\tworks until reboot (limit)\tA kept loaded (ContextSave) across a PIN change signs with the old PIN until the next reboot\n")
 }

@@ -56,6 +56,7 @@ func derive(pin string, salt []byte, iter int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	// Hex, because an authorization value must not contain zero bytes.
 	return []byte(hex.EncodeToString(raw)), nil
 }
@@ -69,12 +70,14 @@ func checkNewPIN(pin string) error {
 	case len(pin) > MaxPINLength:
 		return fmt.Errorf("%w: at most %d bytes", ErrBadPIN, MaxPINLength)
 	}
+
 	return nil
 }
 
 func newSalt() ([]byte, error) {
 	salt := make([]byte, 16)
 	_, err := rand.Read(salt)
+
 	return salt, err
 }
 
@@ -89,24 +92,30 @@ func (v *Vault) SetPIN(pin string) error {
 	if err := checkNewPIN(pin); err != nil {
 		return err
 	}
+
 	if has, err := v.HasPIN(); err != nil || has {
 		return errors.Join(err, store.ErrPINExists)
 	}
+
 	salt, err := newSalt()
 	if err != nil {
 		return err
 	}
+
 	auth, err := derive(pin, salt, iterations)
 	if err != nil {
 		return err
 	}
+
 	l, err := v.tpm.NewLock(auth)
 	if err != nil {
 		return err
 	}
+
 	if err := v.store.CreateLock(store.Lock{Lock: *l, Salt: salt, Iterations: iterations}); err != nil {
 		return errors.Join(err, v.tpm.DeleteLock(l)) // nothing refers to it
 	}
+
 	return nil
 }
 
@@ -116,28 +125,34 @@ func (v *Vault) ChangePIN(oldPIN, newPIN string) error {
 	if err := checkNewPIN(newPIN); err != nil {
 		return err
 	}
+
 	rec, oldAuth, err := v.unlock(oldPIN)
 	if err != nil {
 		return err
 	}
+
 	salt, err := newSalt()
 	if err != nil {
 		return err
 	}
+
 	newAuth, err := derive(newPIN, salt, iterations)
 	if err != nil {
 		return err
 	}
+
 	var l *tpm.Lock
 	err = v.counted(func() (err error) {
-		l, err = v.tpm.Rotate(&rec.Lock, oldAuth, newAuth, func(p *tpm.Pending) error {
-			return v.store.SavePending(store.Pending{Pending: *p, Salt: salt, Iterations: iterations})
+		l, err = v.tpm.Rotate(&rec.Lock, oldAuth, newAuth, func(pending *tpm.Pending) error {
+			return v.store.SavePending(store.Pending{Pending: *pending, Salt: salt, Iterations: iterations})
 		})
+
 		return err
 	})
 	if err != nil {
 		return err
 	}
+
 	return v.store.SaveLock(store.Lock{Lock: *l, Salt: salt, Iterations: iterations})
 }
 
@@ -153,6 +168,7 @@ func (v *Vault) Reset() error {
 			return err
 		}
 	}
+
 	return v.store.Remove()
 }
 
@@ -166,9 +182,11 @@ func (v *Vault) counted(fn func() error) error {
 	if err != nil {
 		return err
 	}
+
 	if n >= MaxFailures {
 		return ErrBlocked
 	}
+
 	err = fn()
 	switch {
 	case err == nil:
@@ -178,6 +196,7 @@ func (v *Vault) counted(fn func() error) error {
 			return errors.Join(err, serr)
 		}
 	}
+
 	return err
 }
 
@@ -194,10 +213,12 @@ func (v *Vault) TriesLeft() (int, error) {
 	if err != nil {
 		return 0, err
 	}
+
 	l, err := v.tpm.Lockout()
 	if err != nil {
 		return 0, err
 	}
+
 	return max(0, min(MaxFailures-n, int(l.Remaining()))), nil
 }
 
@@ -211,7 +232,9 @@ func (v *Vault) unlock(pin string) (*store.Lock, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+
 	auth, err := derive(pin, rec.Salt, rec.Iterations)
+
 	return rec, auth, err
 }
 
@@ -221,16 +244,20 @@ func (v *Vault) record() (*store.Lock, error) {
 	if err == nil && rec == nil {
 		err = ErrNoPIN
 	}
+
 	if err != nil || pending == nil {
 		return rec, err
 	}
+
 	done, err := v.tpm.Complete(&rec.Lock, &pending.Pending)
 	if err != nil {
 		return nil, fmt.Errorf("finish PIN change: %w", err)
 	}
+
 	if done != nil { // otherwise it never reached the TPM, and rec stays
 		rec = &store.Lock{Lock: *done, Salt: pending.Salt, Iterations: pending.Iterations}
 	}
+
 	return rec, v.store.SaveLock(*rec)
 }
 
@@ -240,6 +267,7 @@ func (v *Vault) CheckPIN(pin string) error {
 	if err != nil {
 		return err
 	}
+
 	return v.counted(func() error { return v.tpm.CheckPIN(&rec.Lock, auth) })
 }
 
@@ -253,6 +281,7 @@ func (v *Vault) CheckLock() error {
 	case err != nil:
 		return err
 	}
+
 	return v.tpm.CheckLock(&rec.Lock)
 }
 
@@ -262,6 +291,7 @@ func (v *Vault) NewKey(rpIDHash [32]byte) (*tpm.Wrapped, *ecdsa.PublicKey, error
 	if err != nil {
 		return nil, nil, err
 	}
+
 	return v.tpm.NewKey(&rec.Lock, rpIDHash)
 }
 
@@ -278,11 +308,13 @@ func (v *Vault) Sign(pin string, key tpm.Wrapped, rpIDHash, digest [32]byte) ([]
 	if err != nil {
 		return nil, err
 	}
+
 	var sig []byte
 	err = v.counted(func() (err error) {
 		sig, err = v.tpm.Sign(&rec.Lock, auth, key, rpIDHash, digest)
 		return err
 	})
+
 	return sig, err
 }
 

@@ -44,10 +44,12 @@ func (s *SWTPM) SetLockout(t testing.TB, maxTries, interval, recovery uint32) {
 	if _, err := conn.Write(cmd); err != nil {
 		t.Fatal(err)
 	}
+
 	rsp := make([]byte, 10)
 	if _, err := io.ReadFull(conn, rsp); err != nil {
 		t.Fatal(err)
 	}
+
 	if rc := tpm2.TPMRC(binary.BigEndian.Uint32(rsp[6:])); rc != tpm2.TPMRCSuccess {
 		t.Fatalf("set lockout parameters: %v", rc)
 	}
@@ -78,10 +80,13 @@ func (s *SWTPM) dial(t testing.TB) net.Conn {
 		if conn, err = net.Dial("unix", strings.TrimPrefix(s.Path, "unix:")); !errors.Is(err, syscall.EAGAIN) {
 			break
 		}
+
 		time.Sleep(10 * time.Millisecond)
 	}
+
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	return conn
 }

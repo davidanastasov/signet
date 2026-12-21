@@ -33,12 +33,14 @@ func TestAttackLockoutReset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	right := bytes.Repeat([]byte("a"), AuthSize)
 	wrong := bytes.Repeat([]byte("b"), AuthSize)
 	pin, err := dev.NewLock(right)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	limit, err := dev.Lockout()
 	if err != nil {
 		t.Fatal(err)
@@ -53,9 +55,11 @@ func TestAttackLockoutReset(t *testing.T) {
 			if errors.Is(err, ErrLockout) {
 				return n
 			}
+
 			if !errors.Is(err, ErrWrongPIN) {
 				t.Fatalf("guess: %v", err)
 			}
+
 			n++
 		}
 	}
@@ -69,12 +73,15 @@ func TestAttackLockoutReset(t *testing.T) {
 			t.Fatalf("reset with empty lockout authorization: %v", rc)
 		}
 	}
+
 	if err := dev.CheckPIN(pin, right); err != nil {
 		t.Fatalf("right PIN after resets: %v", err)
 	}
+
 	if guesses <= int(limit.Max) {
 		t.Fatalf("only %d guesses for a limit of %d", guesses, limit.Max)
 	}
+
 	t.Logf("FINDING: %d wrong guesses for a limit of %d; the lockout was reset %d times", guesses, limit.Max, rounds)
 	fmt.Printf("EVAL\t3b-lockout-reset (empty lockout auth)\tUNLIMITED guessing\t%d guesses for a limit of %d, counter reset %d times without any secret\n",
 		guesses, limit.Max, rounds)
@@ -84,10 +91,12 @@ func TestAttackLockoutReset(t *testing.T) {
 	if _, err := rand.Read(lockoutAuth); err != nil {
 		t.Fatal(err)
 	}
+
 	conn, err := openPath(sw.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	_, err = tpm2.HierarchyChangeAuth{
 		AuthHandle: tpm2.AuthHandle{Handle: tpm2.TPMRHLockout, Auth: tpm2.PasswordAuth(nil)},
 		NewAuth:    tpm2.TPM2BAuth{Buffer: lockoutAuth},
@@ -96,14 +105,17 @@ func TestAttackLockoutReset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("set lockout authorization: %v", err)
 	}
+
 	guessUntilLocked()
 	rc := lockReset(t, sw.Path, nil)
 	if rc == nil {
 		t.Fatal("reset succeeded without the lockout authorization")
 	}
+
 	if err := dev.CheckPIN(pin, wrong); !errors.Is(err, ErrLockout) {
 		t.Fatalf("after a refused reset: want ErrLockout, got %v", err)
 	}
+
 	fmt.Printf("EVAL\t3b-lockout-reset (lockout auth set)\tblocked\treset refused: %v\n", rc)
 }
 
@@ -117,6 +129,7 @@ func lockReset(t *testing.T, path string, auth []byte) error {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	defer func() { _ = conn.Close() }()
 
 	session := binary.BigEndian.AppendUint32(nil, uint32(tpm2.TPMRSPW))
@@ -131,17 +144,20 @@ func lockReset(t *testing.T, path string, auth []byte) error {
 	cmd = binary.BigEndian.AppendUint32(cmd, uint32(tpm2.TPMRHLockout))
 	cmd = binary.BigEndian.AppendUint32(cmd, uint32(len(session)))
 	cmd = append(cmd, session...)
-	binary.BigEndian.PutUint32(cmd[2:], uint32(len(cmd))) //nolint:gosec // a few dozen bytes
+	binary.BigEndian.PutUint32(cmd[2:], uint32(len(cmd)))
 
 	rsp, err := conn.Send(cmd)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if len(rsp) < 10 {
 		t.Fatalf("short response %x", rsp)
 	}
+
 	if rc := tpm2.TPMRC(binary.BigEndian.Uint32(rsp[6:10])); rc != tpm2.TPMRCSuccess {
 		return rc
 	}
+
 	return nil
 }

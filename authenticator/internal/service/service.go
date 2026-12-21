@@ -46,16 +46,20 @@ func (s *Service) Serve(conn *dbus.Conn) error {
 	if err := conn.ExportMethodTable(s.methods(), dbusapi.Path, dbusapi.Interface); err != nil {
 		return err
 	}
+
 	if err := conn.Export(introspect.Introspectable(dbusapi.Introspection), dbusapi.Path, "org.freedesktop.DBus.Introspectable"); err != nil {
 		return err
 	}
+
 	reply, err := conn.RequestName(dbusapi.Name, dbus.NameFlagDoNotQueue)
 	if err != nil {
 		return err
 	}
+
 	if reply != dbus.RequestNameReplyPrimaryOwner {
 		return fmt.Errorf("%s is already running", dbusapi.Name)
 	}
+
 	return nil
 }
 
@@ -87,8 +91,10 @@ func (s *Service) WaitIdle(conn *dbus.Conn, idle time.Duration) {
 		if wait <= 0 {
 			break
 		}
+
 		time.Sleep(wait)
 	}
+
 	_, _ = conn.ReleaseName(dbusapi.Name)
 	time.Sleep(time.Second)
 	s.mu.Lock() // not released: the process exits
@@ -102,10 +108,12 @@ func callerUID(conn *dbus.Conn, sender string) (uint32, error) {
 	if err != nil {
 		return 0, fmt.Errorf("caller credentials: %w", err)
 	}
+
 	uid, ok := creds["UnixUserID"].Value().(uint32)
 	if !ok {
 		return 0, errors.New("caller has no user ID")
 	}
+
 	return uid, nil
 }
 
@@ -129,17 +137,21 @@ func (s *Service) serve(method string, sender dbus.Sender, fn func(u *user) erro
 		slog.Warn("rejected", "method", method, "sender", sender, "reason", err)
 		return dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", []any{"unknown caller"})
 	}
+
 	st, err := store.ForUser(s.root, uid)
 	if err == nil {
 		vault := verify.NewVault(s.tpm, st)
 		err = fn(&user{uid, st, vault, webauthn.New(vault, st)})
 	}
+
 	if err != nil {
 		// No site or account names in the log: the uid and the error are enough.
 		slog.Warn("failed", "method", method, "uid", uid, "error", err)
 		return dbusError(err)
 	}
+
 	slog.Info("done", "method", method, "uid", uid)
+
 	return nil
 }
 
@@ -165,15 +177,19 @@ func dbusError(err error) *dbus.Error {
 			return dbus.NewError(dbusapi.ErrorPrefix+known.name, []any{known.err.Error()})
 		}
 	}
+
 	if errors.Is(err, tpm.ErrLockInvalid) { // nothing the user can do but ask for a reset
 		return dbus.NewError(dbusapi.ErrorPrefix+"LockInvalid", []any{tpm.ErrLockInvalid.Error() + ": an administrator must run signet user reset"})
 	}
+
 	if errors.Is(err, errNotRoot) {
 		return dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", []any{err.Error()})
 	}
+
 	if errors.Is(err, verify.ErrBadPIN) { // the rule broken is no secret
 		return dbus.NewError(dbusapi.ErrorPrefix+"PinPolicy", []any{err.Error()})
 	}
+
 	return dbus.NewError(dbusapi.ErrorPrefix+"Failed", []any{"operation failed"})
 }
 
@@ -183,14 +199,17 @@ func (s *Service) getInfo(sender dbus.Sender) (out map[string]dbus.Variant, derr
 		if err != nil {
 			return err
 		}
+
 		blocked, err := u.vault.Blocked()
 		if err != nil {
 			return err
 		}
+
 		left, err := u.vault.TriesLeft()
 		if err != nil {
 			return err
 		}
+
 		// Only a lock proven dead counts; GetInfo must keep working to report it.
 		lockValid := !errors.Is(u.vault.CheckLock(), tpm.ErrLockInvalid)
 		out = map[string]dbus.Variant{
@@ -203,8 +222,10 @@ func (s *Service) getInfo(sender dbus.Sender) (out map[string]dbus.Variant, derr
 			"residentKey":      dbus.MakeVariant(true),
 			"userVerification": dbus.MakeVariant(true),
 		}
+
 		return nil
 	})
+
 	return out, derr
 }
 
@@ -221,6 +242,7 @@ func (s *Service) getTPMConfig() (map[string]dbus.Variant, *dbus.Error) {
 		slog.Warn("failed", "method", "GetTPMConfig", "error", err)
 		return nil, dbusError(err)
 	}
+
 	return map[string]dbus.Variant{
 		"manufacturer":    dbus.MakeVariant(f.Manufacturer),
 		"firmwareVersion": dbus.MakeVariant(f.FirmwareVersion),
@@ -249,8 +271,10 @@ func (s *Service) findCredentials(sender dbus.Sender, rpID string, allow [][]byt
 				"rpName":          dbus.MakeVariant(a.RPName),
 			})
 		}
+
 		return err
 	})
+
 	return out, derr
 }
 
@@ -259,6 +283,7 @@ func (s *Service) makeCredential(sender dbus.Sender, request map[string]dbus.Var
 	if err != nil {
 		return nil, dbusError(err)
 	}
+
 	derr = s.serve("MakeCredential", sender, func(u *user) error {
 		d := decoder{in: request}
 		req := webauthn.MakeCredentialRequest{
@@ -275,22 +300,27 @@ func (s *Service) makeCredential(sender dbus.Sender, request map[string]dbus.Var
 		if d.err != nil {
 			return d.err
 		}
+
 		rsp, err := u.auth.MakeCredential(req, pin)
 		if err != nil {
 			return err
 		}
+
 		spki, err := x509.MarshalPKIXPublicKey(rsp.PublicKey)
 		if err != nil {
 			return err
 		}
+
 		out = map[string]dbus.Variant{
 			"credentialId":      dbus.MakeVariant(rsp.CredentialID),
 			"authData":          dbus.MakeVariant(rsp.AuthData),
 			"attestationObject": dbus.MakeVariant(rsp.AttestationObject),
 			"publicKey":         dbus.MakeVariant(spki),
 		}
+
 		return nil
 	})
+
 	return out, derr
 }
 
@@ -299,6 +329,7 @@ func (s *Service) getAssertion(sender dbus.Sender, request map[string]dbus.Varia
 	if err != nil {
 		return nil, dbusError(err)
 	}
+
 	derr = s.serve("GetAssertion", sender, func(u *user) error {
 		d := decoder{in: request}
 		req := webauthn.GetAssertionRequest{
@@ -309,10 +340,12 @@ func (s *Service) getAssertion(sender dbus.Sender, request map[string]dbus.Varia
 		if d.err != nil {
 			return d.err
 		}
+
 		rsp, err := u.auth.GetAssertion(req, pin)
 		if err != nil {
 			return err
 		}
+
 		out = map[string]dbus.Variant{
 			"credentialId": dbus.MakeVariant(rsp.CredentialID),
 			"authData":     dbus.MakeVariant(rsp.AuthData),
@@ -321,8 +354,10 @@ func (s *Service) getAssertion(sender dbus.Sender, request map[string]dbus.Varia
 		if rsp.UserHandle != nil {
 			out["userHandle"] = dbus.MakeVariant(rsp.UserHandle)
 		}
+
 		return nil
 	})
+
 	return out, derr
 }
 
@@ -331,6 +366,7 @@ func (s *Service) setPIN(sender dbus.Sender, pinFD dbus.UnixFD) *dbus.Error {
 	if err != nil {
 		return dbusError(err)
 	}
+
 	return s.serve("SetPIN", sender, func(u *user) error { return u.vault.SetPIN(pin) })
 }
 
@@ -340,6 +376,7 @@ func (s *Service) changePIN(sender dbus.Sender, oldFD, newFD dbus.UnixFD) *dbus.
 	if err := errors.Join(err1, err2); err != nil {
 		return dbusError(err)
 	}
+
 	return s.serve("ChangePIN", sender, func(u *user) error { return u.vault.ChangePIN(oldPIN, newPIN) })
 }
 
@@ -356,8 +393,10 @@ func (s *Service) listCredentials(sender dbus.Sender) (out []map[string]dbus.Var
 				"created":         dbus.MakeVariant(c.Created.Unix()),
 			})
 		}
+
 		return err
 	})
+
 	return out, derr
 }
 
@@ -368,21 +407,26 @@ func (s *Service) deleteCredential(sender dbus.Sender, id []byte, pinFD dbus.Uni
 	if err != nil {
 		return dbusError(err)
 	}
+
 	return s.serve("DeleteCredential", sender, func(u *user) error {
 		list, err := u.store.List("")
 		if err != nil {
 			return err
 		}
+
 		// Checked before the PIN: the list is no secret, and a missing ID should not cost an attempt.
 		if !slices.ContainsFunc(list, func(c store.Credential) bool { return bytes.Equal(c.ID, id) }) {
 			return webauthn.ErrNoCredentials
 		}
+
 		if pin == "" {
 			return webauthn.ErrNotVerified
 		}
+
 		if err := u.vault.CheckPIN(pin); err != nil {
 			return err
 		}
+
 		return u.store.Delete(id)
 	})
 }
@@ -394,10 +438,12 @@ func (s *Service) unblock(sender dbus.Sender, uid uint32) *dbus.Error {
 		if u.uid != 0 {
 			return errNotRoot
 		}
+
 		st, err := store.ForUser(s.root, uid)
 		if err != nil {
 			return err
 		}
+
 		return verify.NewVault(s.tpm, st).Unblock()
 	})
 }
@@ -409,10 +455,12 @@ func (s *Service) reset(sender dbus.Sender, uid uint32) *dbus.Error {
 		if u.uid != 0 {
 			return errNotRoot
 		}
+
 		st, err := store.ForUser(s.root, uid)
 		if err != nil {
 			return err
 		}
+
 		return verify.NewVault(s.tpm, st).Reset()
 	})
 }
@@ -429,12 +477,15 @@ func get[T any](d *decoder, key string, required bool) (out T) {
 		if required && d.err == nil {
 			d.err = fmt.Errorf("%w: %s is missing", webauthn.ErrInvalidRequest, key)
 		}
+
 		return out
 	}
+
 	out, ok = v.Value().(T)
 	if !ok && d.err == nil {
 		d.err = fmt.Errorf("%w: %s has type %s", webauthn.ErrInvalidRequest, key, v.Signature())
 	}
+
 	return out
 }
 
@@ -444,7 +495,9 @@ func (d *decoder) hash(key string) (out [32]byte) {
 		if d.err == nil {
 			d.err = fmt.Errorf("%w: %s must be 32 bytes", webauthn.ErrInvalidRequest, key)
 		}
+
 		return out
 	}
+
 	return [32]byte(b)
 }
