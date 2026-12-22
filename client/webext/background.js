@@ -37,6 +37,8 @@ if (api.webRequest?.getSecurityInfo) {
 
 // Chromium has no such API. A click-through does not cover requests from
 // extensions, so a request of our own fails if the certificate is not trusted.
+// It needs the host permission: without it, a site's Cross-Origin-Resource-Policy
+// header fails the request too. A redirect is an answer, so it is not followed.
 async function connectionTrusted(origin, tabId) {
   if (SECURE_CONTEXT_HTTP.test(origin)) return true; // no TLS involved
   if (!origin.startsWith("https://")) return false;
@@ -45,7 +47,7 @@ async function connectionTrusted(origin, tabId) {
     return page?.origin === origin && page.trusted; // unknown counts as untrusted
   }
   try {
-    await fetch(origin + "/", { method: "HEAD", mode: "no-cors", credentials: "omit", cache: "no-store" });
+    await fetch(origin + "/", { method: "HEAD", redirect: "manual", credentials: "omit", cache: "no-store" });
     return true;
   } catch {
     return false;

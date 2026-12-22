@@ -36,7 +36,7 @@ shows one dialog: other extensions that wrap `navigator.credentials`, such as La
 the new one. The browser verifies the extension's identity against the host manifest.
 
 Fallback: the host marks errors where another authenticator may help: service not running, no PIN set, blocked, PIN
-lock no longer valid, no matching passkey, algorithm not supported, user cancelled. `page.js` then calls the browser's original function, unless the
+lock no longer valid, no matching passkey, algorithm not supported, RP ID not allowed for the origin, user cancelled. `page.js` then calls the browser's original function, unless the
 page asked for `authenticatorAttachment: "platform"`, in which case the error is thrown. Conditional requests
 (autofill) and `cross-platform` requests always go to the browser, and so do requests whose first hint is
 `security-key` or `hybrid`, unless the attachment is `platform`. Before any dialog, the host compares the site's
@@ -49,7 +49,7 @@ Firefox.
 | --- | --- | --- |
 | Manifest | `manifest.chromium.json`, service worker, minimum version 116 | `manifest.firefox.json`, background script, minimum version 128 |
 | Extension identity | Fixed key in the manifest, so a fixed ID that `allowed_origins` of the host manifest names | `signet@davidanastasov.com`, named in `allowed_extensions` |
-| Trusted connection check | A `no-cors` request from the extension to the origin fails on an untrusted certificate | `webRequest.getSecurityInfo` on the page's own response; needs `webRequest`, `webRequestBlocking` and host permission for `https://*/*` |
+| Trusted connection check | A request from the extension to the origin fails on an untrusted certificate; needs host permission for `https://*/*` | `webRequest.getSecurityInfo` on the page's own response; needs `webRequest`, `webRequestBlocking` and host permission for `https://*/*` |
 | Host manifest location | `~/.config/<browser>/NativeMessagingHosts/` | `~/.mozilla/native-messaging-hosts/` |
 
 Both write `com.davidanastasov.signet.json` (written by `client/install-host.sh`). Build output:

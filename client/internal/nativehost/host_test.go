@@ -91,6 +91,8 @@ func TestBadRequests(t *testing.T) {
 		var rsp Response
 		if err := json.Unmarshal(msg, &rsp); err != nil || rsp.Error == nil || rsp.Error.Name != c.want {
 			t.Errorf("%s: got %s, want %s", name, msg, c.want)
+		} else if c.want == "SecurityError" && !rsp.Error.Fallback {
+			t.Errorf("%s: not handed to the browser", name)
 		}
 	}
 }

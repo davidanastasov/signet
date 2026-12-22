@@ -15,6 +15,7 @@ import { join } from "node:path";
 export const root = new URL("../..", import.meta.url).pathname;
 export const pin = "browser-test-pin";
 export const children = [];
+export const trustedKeys = []; // public key hashes of test certificates that Brave accepts as trusted
 export const start = (cmd, args, options = {}) => {
   const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], ...options });
   child.log = "";
@@ -112,7 +113,8 @@ async function firefox(home, env) {
 async function brave(home, env) {
   const child = start("brave", [
     "--headless=new", "--password-store=basic", "--no-first-run", "--disable-gpu", `--user-data-dir=${join(home, ".config/BraveSoftware/Brave-Browser")}`,
-    "--remote-debugging-pipe", "--enable-unsafe-extension-debugging", "about:blank",
+    "--remote-debugging-pipe", "--enable-unsafe-extension-debugging",
+    ...(trustedKeys.length ? [`--ignore-certificate-errors-spki-list=${trustedKeys}`] : []), "about:blank",
   ], { env, stdio: ["ignore", "pipe", "pipe", "pipe", "pipe"] });
   let buffer = "";
   const send = rpc((text) => child.stdio[3].write(text + "\0"), (fn) =>

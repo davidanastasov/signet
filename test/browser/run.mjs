@@ -31,8 +31,12 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   answers("CANCEL");
   assert.equal((await attempt("register()")).exception, "NotAllowedError");
   console.log(`${name}: ok: cancel with attachment "platform"`);
-  const other = await attempt("navigator.credentials.get({publicKey: {challenge: new Uint8Array(32), rpId: 'example.com'}})");
-  assert.equal(other.exception, "SecurityError");
+  // The browser's own WebAuthn refuses, each with its own error. It may look for related origins at the RP ID: a local name
+  // keeps that off the network.
+  const beforeOther = daemon.log.length;
+  const other = await attempt("navigator.credentials.get({publicKey: {challenge: new Uint8Array(32), rpId: 'other.localhost'}})");
+  assert.match(other.exception, /^(SecurityError|NotAllowedError)$/);
+  assert.doesNotMatch(daemon.log.slice(beforeOther), /method=/, "another site's RP ID reached the service");
   console.log(`${name}: ok: other site's RP ID refused`);
 
   // A page that talks to the bridge itself cannot choose its origin.

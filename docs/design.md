@@ -291,7 +291,8 @@ origin may use the RP ID. In `signet-host` (`origin.go`), as the browser normall
 - Origin is exactly `scheme://host[:port]`: `https`, or `http` for `localhost` and `*.localhost`. No path, no user info.
 - The host is not an IP address, is lowercase, has no trailing dot.
 - The RP ID is the host, or a parent domain of it that is not a public suffix (public suffix list). Private names such
-  as `id.pi.internal` work. Anything else is `SecurityError` (`TestRPID` has the table).
+  as `id.pi.internal` work. Anything else is `SecurityError` (`TestRPID` has the table) and goes to the browser, which
+  may accept it: a site can list related origins for its RP ID, as Meta does for Instagram. Signet does not read that list.
 - The origin comes from the browser (`sender.origin` in `background.js`), never from the page. A page that talks to the
   bridge itself cannot choose it (browser test "forged origin refused").
 - `clientDataJSON` is written in the exact form WebAuthn prescribes, `crossOrigin` false: the extension serves only
@@ -304,10 +305,12 @@ user, and otherwise hands the request back to the browser.
 - Firefox: `webRequest.getSecurityInfo` on the page's own response. A clicked-through certificate shows as
   `overridableErrorCategory` and `isUntrusted`. A request of the extension's own would not help, because Firefox's
   exception covers it.
-- Chromium has no such API. Its exception does not cover requests from extensions, so a `no-cors` request to the origin
-  fails on an untrusted certificate. This checks a second connection, not the page's own: an attacker who could tell
-  the two apart and intercept only the page's would pass.
-- `cert.mjs` clicks through a warning page in both browsers and checks that no dialog appears.
+- Chromium has no such API. Its exception does not cover requests from extensions, so a request to the origin
+  fails on an untrusted certificate. It uses the host permission for `https://*/*`: without it, a site that sends
+  `Cross-Origin-Resource-Policy: same-origin` (claude.ai does) looks untrusted. This checks a second connection, not
+  the page's own: an attacker who could tell the two apart and intercept only the page's would pass.
+- `cert.mjs` clicks through a warning page in both browsers and checks that no dialog appears; in Brave it also checks a
+  trusted site that sends that header.
 
 Account choice. A sign-in that finds several passkeys for the site asks which one before the PIN. The host sends the
 extension a question on the same native-messaging port, `{"choose": {rpId, rpName, accounts}}`, and waits for
