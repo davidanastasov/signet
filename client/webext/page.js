@@ -88,11 +88,13 @@
   }
 
   // Own properties hide the getters of the prototype, which would throw because
-  // the browser did not make this object.
+  // the browser did not make this object. Methods can be replaced, as on a real
+  // one: GitHub's library assigns its own toJSON.
   function define(prototype, properties) {
     const object = Object.create(prototype);
     for (const [name, value] of Object.entries(properties)) {
-      Object.defineProperty(object, name, { value, enumerable: typeof value !== "function" });
+      const method = typeof value === "function";
+      Object.defineProperty(object, name, { value, enumerable: !method, writable: method, configurable: method });
     }
     return object;
   }

@@ -84,8 +84,10 @@ func main() {
 		rw.Header().Set("Content-Type", "text/html")
 		_, _ = rw.Write([]byte("<!doctype html><title>test</title>" +
 			"<script>const post = async (u, b) => (await fetch(u, {method: 'POST', body: JSON.stringify(b), headers: {'Content-Type': 'application/json'}})).json();" +
-			"async function register() { const o = await post('/register/begin'); const c = await navigator.credentials.create({publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(o.publicKey)}); return {...await post('/register/finish', c.toJSON()), instance: c instanceof PublicKeyCredential, attachment: c.authenticatorAttachment, transports: c.response.getTransports()}; }" +
-			"async function login() { const o = await post('/login/begin'); const c = await navigator.credentials.get({publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(o.publicKey)}); return post('/login/finish', c.toJSON()); }" +
+			// As @github/webauthn-json does; it throws in strict mode if toJSON is read-only.
+			"function replaceToJSON(c) { 'use strict'; const json = c.toJSON(); c.toJSON = () => json; }" +
+			"async function register() { const o = await post('/register/begin'); const c = await navigator.credentials.create({publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(o.publicKey)}); replaceToJSON(c); return {...await post('/register/finish', c.toJSON()), instance: c instanceof PublicKeyCredential, attachment: c.authenticatorAttachment, transports: c.response.getTransports()}; }" +
+			"async function login() { const o = await post('/login/begin'); const c = await navigator.credentials.get({publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(o.publicKey)}); replaceToJSON(c); return post('/login/finish', c.toJSON()); }" +
 			"async function attempt(f) { try { return JSON.stringify(await f()); } catch (e) { return JSON.stringify({exception: e.name, message: e.message}); } }</script>"))
 	})
 	fmt.Println(origin)
