@@ -88,7 +88,8 @@ function askAccount(accounts) {
     button.addEventListener("click", () => {
       selected = i;
       for (const c of document.querySelectorAll(".card[aria-pressed]")) c.setAttribute("aria-pressed", String(c === button));
-      $("face").disabled = $("pin").disabled = false;
+      $("pick").hidden = true;
+      $("face").hidden = $("pin").hidden = false;
     });
   });
 }

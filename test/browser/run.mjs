@@ -155,8 +155,9 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   signing = attempt(get);
   await browser.chooser(inChooser(`
     const face = document.getElementById("face");
-    if (!face.disabled || document.querySelectorAll(".card .face-icon").length !== 1) return;
+    if (!face.hidden || document.querySelectorAll(".card .face-icon").length !== 1) return;
     ${byName("carol")}.click();
+    if (face.hidden || !document.getElementById("pick").hidden) return;
     face.click();`));
   assert.deepEqual(await browser.chooser(whileChecking()), { title: "Choose an account", status: "Look at the camera" });
   assert.equal(await signing, 3);
