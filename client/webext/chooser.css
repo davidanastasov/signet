@@ -6,7 +6,6 @@
   --text: #1a0f10;
   --muted: #6e5a5c;
   --accent: #c8102e;
-  --verified: #1a7f37;
   --avatar-from: #d0142f;
   --avatar-to: #6f0717;
   --avatar-text: #ffffff;
@@ -23,7 +22,6 @@
     --text: #f5eeee;
     --muted: #a99394;
     --accent: #e5323f;
-    --verified: #3fb950;
     --avatar-from: #b8152c;
     --avatar-to: #4a0610;
     --shadow: 0 1px 2px rgb(0 0 0 / 0.4);
@@ -179,7 +177,7 @@ h1 { margin: 0; font-size: 20px; font-weight: 650; }
 /* The face turns into a checkmark that draws itself. */
 .looking .face { transform-origin: center; transition: opacity 180ms, transform 180ms; }
 .looking .check {
-  stroke: var(--verified);
+  stroke: var(--accent);
   stroke-width: 2.4;
   stroke-linejoin: round;
   stroke-dasharray: 1;
