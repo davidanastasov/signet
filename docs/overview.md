@@ -132,7 +132,8 @@ folder when not run under systemd. `DBUS_SYSTEM_BUS_ADDRESS` points the programs
 
 After `make install`: run `make -C client install-host`, load the extension (Chromium: unpacked from
 `client/build/webext/chromium`; Firefox: `about:debugging`, temporary add-on `client/build/webext/firefox/manifest.json`),
-and run `signet pin set`.
+and run `signet pin set`. For Firefox there is also a
+[permanent install](../README.md#permanent-install-in-firefox).
 
 ## Machine setup
 
