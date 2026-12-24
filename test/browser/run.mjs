@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import { deploy, inChooser, line, main, pick, pin, start, until, whileChecking } from "./lib.mjs";
+import { deploy, inChooser, line, main, pick, pin, sleep, start, until, whileChecking } from "./lib.mjs";
 
 const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, open, browser, face }) => {
   const url = await line(start(join(bin, "rp"), [], { env }).stdout);
@@ -145,6 +145,12 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   assert.equal(face.checks, 0);
   console.log(`${name}: ok: a click on a PIN-only account opens the PIN dialog`);
 
+  // The site has its answer; the window shows a checkmark for a moment, then closes.
+  const verified = async () => {
+    const shown = await browser.chooser(whileChecking().replace('document.getElementById("checking").hidden', '!document.querySelector("#checking.verified")'));
+    assert.equal(shown.status, "Verified");
+    await sleep(1500);
+  };
   let pins = dialogCount();
   signing = attempt(get);
   await browser.chooser(inChooser(`
@@ -154,6 +160,7 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
     face.click();`));
   assert.deepEqual(await browser.chooser(whileChecking()), { title: "Choose an account", status: "Look at the camera" });
   assert.equal(await signing, 3);
+  await verified();
   assert.equal(dialogCount(), pins, "a PIN dialog was shown");
   assert.equal(face.checks, 1);
   console.log(`${name}: ok: account and face chosen on one screen, no PIN`);
@@ -169,6 +176,7 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   signing = attempt(get);
   assert.deepEqual(await browser.chooser(whileChecking()), { title: "Sign in", status: "Look at the camera" });
   assert.equal(await signing, 3);
+  await verified();
   assert.equal(dialogCount(), pins);
   console.log(`${name}: ok: one account, face at once`);
 

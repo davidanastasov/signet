@@ -145,15 +145,18 @@ function showOffer(tabId, offer, dark, accept) {
 // neither draw into it nor script it.
 
 const CHOOSER = api.runtime.getURL("chooser.html");
+const VERIFIED_MS = 1100; // how long the checkmark stays
 const choosers = new Map(); // id -> what to do with the port of the page that opened
 
 // Opens the window and calls reply with an answer: an account and a method, or
 // a null choice when the window is closed. That ends it, unless a face check
 // starts: the window then stays open, and the user may still switch to the PIN
-// or close it. Returns a function that closes the window.
+// or close it. Returns functions that close the window: at once, or after a
+// moment in which it shows that the face check passed, if there was one.
 function openChooser(question, tab, reply) {
   const id = crypto.randomUUID();
   let windowId;
+  let checking = question.checking;
   // The window can close before its page connects, so a closed port alone would miss it.
   const removed = (closed) => {
     if (closed !== windowId) return;
@@ -169,10 +172,13 @@ function openChooser(question, tab, reply) {
   };
   const choose = (answer) => {
     if (!choosers.has(id)) return;
-    if (answer.method !== "biometric" || question.create) close();
+    checking = answer.method === "biometric" && !question.create;
+    if (!checking) close();
     reply(answer);
   };
+  let page;
   choosers.set(id, (port) => {
+    page = port;
     port.postMessage(question);
     port.onMessage.addListener(({ choice, method }) => choose(Number.isInteger(choice) ? { choice, method } : { choice: null }));
     port.onDisconnect.addListener(() => choose({ choice: null }));
@@ -190,7 +196,13 @@ function openChooser(question, tab, reply) {
       else api.windows.remove(w.id).catch(() => {}); // cancelled while opening
     })
     .catch(() => choose({ choice: null }));
-  return close;
+  const finish = () => {
+    if (!checking || !page || !choosers.has(id)) return close(); // closed before, for the PIN dialog
+    choosers.delete(id); // nothing the window says matters any more
+    page.postMessage({ verified: true });
+    setTimeout(close, VERIFIED_MS);
+  };
+  return { close, finish };
 }
 
 function serveChooser(port) {
@@ -221,12 +233,12 @@ api.runtime.onConnect.addListener((page) => {
   // can happen before the host starts, while the connection is being checked.
   let host;
   let gone = false;
-  let closeChooser = () => {};
+  let chooser;
   let withdrawOffer = () => {};
   page.onDisconnect.addListener(() => {
     gone = true;
     forget();
-    closeChooser();
+    chooser?.close();
     withdrawOffer();
     host?.disconnect();
   });
@@ -259,18 +271,20 @@ api.runtime.onConnect.addListener((page) => {
         return;
       }
       if (answer.choose) {
-        closeChooser = openChooser(answer.choose, sender.tab, (reply) => host.postMessage(reply));
+        chooser = openChooser(answer.choose, sender.tab, (reply) => host.postMessage(reply));
         return;
       }
-      if (answer.close) return closeChooser(); // the PIN dialog is next
+      if (answer.close) return chooser?.close(); // the PIN dialog is next
       answered = true;
-      closeChooser();
+      if (answer.result) chooser?.finish();
+      else chooser?.close();
+      chooser = undefined; // the page may go away now; the checkmark stays its moment
       withdrawOffer();
       page.postMessage(answer);
       host.disconnect();
     });
     host.onDisconnect.addListener(() => {
-      closeChooser();
+      chooser?.close();
       withdrawOffer();
       const error = api.runtime.lastError ?? host.error;
       if (answered) return;
@@ -280,7 +294,7 @@ api.runtime.onConnect.addListener((page) => {
     if (asksUser && request.command !== "conditional") {
       cancel = () => {
         answered = true;
-        closeChooser();
+        chooser?.close();
         host.disconnect();
         fail("AbortError", "A newer request replaced this one.", false);
       };

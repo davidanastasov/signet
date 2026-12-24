@@ -93,7 +93,15 @@ function askAccount(accounts) {
   });
 }
 
-port.onMessage.addListener(({ rpId, rpName, site, accounts, create, checking }) => {
+// The face passed: the site has its answer, and background.js closes this window in a moment.
+function showVerified() {
+  $("checking").classList.add("verified");
+  $("status").textContent = "Verified";
+  $("use-pin").disabled = true;
+}
+
+port.onMessage.addListener(({ rpId, rpName, site, accounts, create, checking, verified }) => {
+  if (verified) return showVerified();
   document.documentElement.classList.remove("loading");
   $("rp-name").textContent = rpName || rpId;
   // The RP ID is what the browser checked; the name is only what the site says.

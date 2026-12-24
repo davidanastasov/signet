@@ -6,6 +6,7 @@
   --text: #1a0f10;
   --muted: #6e5a5c;
   --accent: #c8102e;
+  --verified: #1a7f37;
   --avatar-from: #d0142f;
   --avatar-to: #6f0717;
   --avatar-text: #ffffff;
@@ -22,6 +23,7 @@
     --text: #f5eeee;
     --muted: #a99394;
     --accent: #e5323f;
+    --verified: #3fb950;
     --avatar-from: #b8152c;
     --avatar-to: #4a0610;
     --shadow: 0 1px 2px rgb(0 0 0 / 0.4);
@@ -174,6 +176,20 @@ h1 { margin: 0; font-size: 20px; font-weight: 650; }
 .looking .icon, .method:enabled .icon, .card .icon { color: var(--accent); }
 .card .icon { flex: none; }
 
+/* The face turns into a checkmark that draws itself. */
+.looking .face { transform-origin: center; transition: opacity 180ms, transform 180ms; }
+.looking .check {
+  stroke: var(--verified);
+  stroke-width: 2.4;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  opacity: 0; /* a round cap would show as a dot */
+  transition: stroke-dashoffset 320ms ease-out 140ms, opacity 1ms 140ms;
+}
+.verified .face { opacity: 0; transform: scale(0.6); }
+.verified .check { stroke-dashoffset: 0; opacity: 1; }
+
 .method {
   padding: 10px;
   background: none;
@@ -208,7 +224,7 @@ h1 { margin: 0; font-size: 20px; font-weight: 650; }
 .cancel:focus-visible { outline: 2px solid var(--accent); }
 
 @media (prefers-reduced-motion: reduce) {
-  .card, .method { transition: none; }
+  .card, .method, .looking .face, .looking .check { transition: none; }
 }
 
 /* Normally over before it shows: the text appears only after a moment, so that it does not flash. */
