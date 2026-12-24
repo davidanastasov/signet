@@ -32,11 +32,13 @@ var (
 
 // Keys creates and uses PIN-bound keys. verify.Vault implements it.
 type Keys interface {
-	NewKey(rpIDHash [32]byte) (*tpm.Wrapped, *ecdsa.PublicKey, error)
+	NewKey(rpIDHash [32]byte, convenient bool) (*tpm.Wrapped, *ecdsa.PublicKey, error)
 	Owns(key tpm.Wrapped, rpIDHash [32]byte) bool
 	CheckLock() error
 	CheckPIN(pin string) error
 	Sign(pin string, key tpm.Wrapped, rpIDHash, digest [32]byte) ([]byte, error)
+	AllowsConvenience(key tpm.Wrapped, rpIDHash [32]byte) bool
+	SignConvenient(key tpm.Wrapped, rpIDHash, digest [32]byte) ([]byte, error)
 }
 
 // Authenticator is a WebAuthn platform authenticator. It shows nothing: the
@@ -63,6 +65,7 @@ type MakeCredentialRequest struct {
 	ResidentKey    bool
 	Algorithms     []int64
 	ExcludeList    [][]byte
+	Convenience    bool // may later sign after a biometric check, not only with the PIN
 }
 
 // MakeCredentialResponse is a new credential.
@@ -103,7 +106,7 @@ func (a *Authenticator) MakeCredential(req MakeCredentialRequest, pin string) (*
 		return nil, ErrCredentialExcluded
 	}
 
-	key, pub, err := a.keys.NewKey(rpIDHash)
+	key, pub, err := a.keys.NewKey(rpIDHash, req.Convenience)
 	if err != nil {
 		return nil, err
 	}
@@ -157,6 +160,7 @@ type Account struct {
 	UserName     string
 	DisplayName  string
 	RPName       string
+	Convenience  bool // made for signing in without the PIN
 }
 
 // Find lists the credentials that can sign in to a site. An empty allow list
@@ -174,7 +178,7 @@ func (a *Authenticator) Find(rpID string, allow [][]byte) ([]Account, error) {
 
 	out := make([]Account, len(found))
 	for i, c := range found {
-		out[i] = Account{c.id, accountName(c.userName, c.displayName), c.userName, c.displayName, c.rpName}
+		out[i] = Account{c.id, accountName(c.userName, c.displayName), c.userName, c.displayName, c.rpName, a.keys.AllowsConvenience(c.key, sha256.Sum256([]byte(rpID)))}
 	}
 
 	return out, nil
@@ -190,12 +194,25 @@ type GetAssertionResponse struct {
 
 // GetAssertion signs a login if the TPM accepts the PIN.
 func (a *Authenticator) GetAssertion(req GetAssertionRequest, pin string) (*GetAssertionResponse, error) {
-	if req.RPID == "" || len(req.CredentialID) == 0 {
-		return nil, fmt.Errorf("%w: RP ID and credential ID are required", ErrInvalidRequest)
-	}
-
 	if pin == "" {
 		return nil, ErrNotVerified
+	}
+
+	return a.assert(req, func(key tpm.Wrapped, rpIDHash, digest [32]byte) ([]byte, error) {
+		return a.keys.Sign(pin, key, rpIDHash, digest)
+	})
+}
+
+// GetAssertionConvenient signs a login without the PIN. The caller must have
+// checked the user, for example by their face; the TPM only checks that
+// convenience is armed and that the passkey was made for it.
+func (a *Authenticator) GetAssertionConvenient(req GetAssertionRequest) (*GetAssertionResponse, error) {
+	return a.assert(req, a.keys.SignConvenient)
+}
+
+func (a *Authenticator) assert(req GetAssertionRequest, sign func(key tpm.Wrapped, rpIDHash, digest [32]byte) ([]byte, error)) (*GetAssertionResponse, error) {
+	if req.RPID == "" || len(req.CredentialID) == 0 {
+		return nil, fmt.Errorf("%w: RP ID and credential ID are required", ErrInvalidRequest)
 	}
 
 	rpIDHash := sha256.Sum256([]byte(req.RPID))
@@ -216,11 +233,11 @@ func (a *Authenticator) GetAssertion(req GetAssertionRequest, pin string) (*GetA
 	}
 
 	// The flags claim verification, and the signature over them can only exist
-	// if the TPM accepted the PIN.
+	// if the TPM accepted the PIN or, after a biometric check, the convenience value.
 	authData := encodeAuthData(rpIDHash, flagUP|flagUV, counter, nil)
 	digest := signedDigest(authData, req.ClientDataHash)
 
-	signature, err := a.keys.Sign(pin, choice.key, rpIDHash, digest)
+	signature, err := sign(choice.key, rpIDHash, digest)
 	if err != nil {
 		return nil, err
 	}

@@ -147,8 +147,10 @@ function showOffer(tabId, offer, dark, accept) {
 const CHOOSER = api.runtime.getURL("chooser.html");
 const choosers = new Map(); // id -> what to do with the port of the page that opened
 
-// Opens the chooser and calls reply once with an account index, or null when the
-// window is closed. Returns a function that closes the window.
+// Opens the window and calls reply with an answer: an account and a method, or
+// a null choice when the window is closed. That ends it, unless a face check
+// starts: the window then stays open, and the user may still switch to the PIN
+// or close it. Returns a function that closes the window.
 function openChooser(question, tab, reply) {
   const id = crypto.randomUUID();
   let windowId;
@@ -156,7 +158,7 @@ function openChooser(question, tab, reply) {
   const removed = (closed) => {
     if (closed !== windowId) return;
     windowId = undefined;
-    choose(null);
+    choose({ choice: null });
   };
   api.windows.onRemoved.addListener(removed);
   const close = () => {
@@ -165,18 +167,20 @@ function openChooser(question, tab, reply) {
     if (windowId !== undefined) api.windows.remove(windowId).catch(() => {});
     windowId = undefined;
   };
-  const choose = (choice) => {
+  const choose = (answer) => {
     if (!choosers.has(id)) return;
-    close();
-    reply(choice);
+    if (answer.method !== "biometric" || question.create) close();
+    reply(answer);
   };
   choosers.set(id, (port) => {
     port.postMessage(question);
-    port.onMessage.addListener(({ choice }) => choose(Number.isInteger(choice) ? choice : null));
-    port.onDisconnect.addListener(() => choose(null));
+    port.onMessage.addListener(({ choice, method }) => choose(Number.isInteger(choice) ? { choice, method } : { choice: null }));
+    port.onDisconnect.addListener(() => choose({ choice: null }));
   });
   // Tall enough for the accounts, up to a point; the list scrolls beyond it.
-  const width = 410, height = Math.min(660, 274 + (question.site ? 40 : 0) + 78 * question.accounts.length);
+  const cards = question.create ? 2 : question.accounts.length;
+  const methods = !question.create && question.accounts.some((a) => a.biometric) ? 124 : 0;
+  const width = 410, height = Math.min(660, 274 + (question.site ? 40 : 0) + 78 * cards + methods);
   api.windows.get(tab.windowId)
     .then((w) => ({ left: Math.round(w.left + (w.width - width) / 2), top: Math.round(w.top + (w.height - height) / 3) }))
     .catch(() => ({}))
@@ -185,7 +189,7 @@ function openChooser(question, tab, reply) {
       if (choosers.has(id)) windowId = w.id;
       else api.windows.remove(w.id).catch(() => {}); // cancelled while opening
     })
-    .catch(() => choose(null));
+    .catch(() => choose({ choice: null }));
   return close;
 }
 
@@ -255,9 +259,10 @@ api.runtime.onConnect.addListener((page) => {
         return;
       }
       if (answer.choose) {
-        closeChooser = openChooser(answer.choose, sender.tab, (choice) => host.postMessage({ choice }));
+        closeChooser = openChooser(answer.choose, sender.tab, (reply) => host.postMessage(reply));
         return;
       }
+      if (answer.close) return closeChooser(); // the PIN dialog is next
       answered = true;
       closeChooser();
       withdrawOffer();

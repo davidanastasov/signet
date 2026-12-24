@@ -17,7 +17,7 @@ jobs:
           cache-dependency-path: "**/go.sum"
 
       # Tests run their own software TPMs and private buses: no real TPM is used.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends swtpm dbus-daemon
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends swtpm dbus-daemon libpam0g-dev
       
       - run: make build
       
@@ -32,5 +32,7 @@ jobs:
         with:
           go-version-file: dbusapi/go.mod
           cache-dependency-path: "**/go.sum"
+
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpam0g-dev
 
       - run: make lint

@@ -30,6 +30,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 html, body { height: 100%; margin: 0; }
 
@@ -129,6 +130,68 @@ h1 { margin: 0; font-size: 20px; font-weight: 650; }
 
 .user { font-size: 13px; color: var(--muted); }
 
+.card[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow); }
+.card:disabled { cursor: default; }
+.card:disabled:hover { background: var(--card); border-color: var(--border); box-shadow: var(--shadow); }
+
+.face-icon {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-left: auto;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.methods {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  align-items: center;
+  padding: 0 5px;
+}
+
+.method, .looking {
+  height: 104px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.icon {
+  width: 34px;
+  height: 34px;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.looking .icon, .method:enabled .icon, .card .icon { color: var(--accent); }
+.card .icon { flex: none; }
+
+.method {
+  padding: 10px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+  cursor: pointer;
+  transition: background 120ms, border-color 120ms;
+}
+
+.method:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.method:disabled { background: none; border-color: var(--border); color: var(--muted); cursor: default; }
+.method:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+#status { margin: 0; text-align: center; font-weight: 600; }
+
 .cancel {
   align-self: center;
   padding: 6px 14px;
@@ -145,7 +208,7 @@ h1 { margin: 0; font-size: 20px; font-weight: 650; }
 .cancel:focus-visible { outline: 2px solid var(--accent); }
 
 @media (prefers-reduced-motion: reduce) {
-  .card { transition: none; }
+  .card, .method { transition: none; }
 }
 
 /* Normally over before it shows: the text appears only after a moment, so that it does not flash. */

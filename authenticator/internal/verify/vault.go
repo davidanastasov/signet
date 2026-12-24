@@ -131,6 +131,12 @@ func (v *Vault) ChangePIN(oldPIN, newPIN string) error {
 		return err
 	}
 
+	return v.rotate(rec, oldAuth, newPIN, rec.Convenience)
+}
+
+// rotate moves the lock to a new epoch with newPIN, which may be the old one.
+// It leaves convenience unarmed: the next PIN entry arms it if it is on.
+func (v *Vault) rotate(rec *store.Lock, oldAuth []byte, newPIN string, convenience bool) error {
 	salt, err := newSalt()
 	if err != nil {
 		return err
@@ -144,6 +150,15 @@ func (v *Vault) ChangePIN(oldPIN, newPIN string) error {
 	var l *tpm.Lock
 	err = v.counted(func() (err error) {
 		l, err = v.tpm.Rotate(&rec.Lock, oldAuth, newAuth, func(pending *tpm.Pending) error {
+			// The PIN was right. Saved first, so that a crash from here on cannot
+			// leave convenience on after the user turned it off.
+			if rec.Convenience != convenience {
+				rec.Convenience = convenience
+				if err := v.store.SaveLock(*rec); err != nil {
+					return err
+				}
+			}
+
 			return v.store.SavePending(store.Pending{Pending: *pending, Salt: salt, Iterations: iterations})
 		})
 
@@ -153,7 +168,12 @@ func (v *Vault) ChangePIN(oldPIN, newPIN string) error {
 		return err
 	}
 
-	return v.store.SaveLock(store.Lock{Lock: *l, Salt: salt, Iterations: iterations})
+	err = v.store.SaveLock(store.Lock{Lock: *l, Salt: salt, Iterations: iterations, Convenience: convenience})
+	if rec.Lock.Conv != nil { // its value is dead already
+		err = errors.Join(err, v.value().Drop())
+	}
+
+	return err
 }
 
 // Reset deletes the user's lock, epoch counter and passkeys, so that a new PIN
@@ -167,6 +187,12 @@ func (v *Vault) Reset() error {
 		if err := v.tpm.DeleteLock(&l.Lock); err != nil {
 			return err
 		}
+
+		if l.Lock.Conv != nil {
+			if err := v.value().Drop(); err != nil {
+				return err
+			}
+		}
 	}
 
 	return v.store.Remove()
@@ -178,7 +204,7 @@ func (v *Vault) Reset() error {
 // second in which an exiting instance finishes calls already on their way can a
 // new instance run beside it, which allows at most one extra attempt.
 func (v *Vault) counted(fn func() error) error {
-	n, err := v.store.Failures()
+	n, _, err := v.store.Failures()
 	if err != nil {
 		return err
 	}
@@ -202,14 +228,14 @@ func (v *Vault) counted(fn func() error) error {
 
 // Blocked reports whether the user reached the limit of wrong PINs.
 func (v *Vault) Blocked() (bool, error) {
-	n, err := v.store.Failures()
+	n, _, err := v.store.Failures()
 	return n >= MaxFailures, err
 }
 
 // TriesLeft is how many wrong PINs the user may still enter: the smaller of the
 // user's own allowance and the TPM's.
 func (v *Vault) TriesLeft() (int, error) {
-	n, err := v.store.Failures()
+	n, _, err := v.store.Failures()
 	if err != nil {
 		return 0, err
 	}
@@ -255,7 +281,7 @@ func (v *Vault) record() (*store.Lock, error) {
 	}
 
 	if done != nil { // otherwise it never reached the TPM, and rec stays
-		rec = &store.Lock{Lock: *done, Salt: pending.Salt, Iterations: pending.Iterations}
+		rec = &store.Lock{Lock: *done, Salt: pending.Salt, Iterations: pending.Iterations, Convenience: rec.Convenience}
 	}
 
 	return rec, v.store.SaveLock(*rec)
@@ -268,7 +294,12 @@ func (v *Vault) CheckPIN(pin string) error {
 		return err
 	}
 
-	return v.counted(func() error { return v.tpm.CheckPIN(&rec.Lock, auth) })
+	err = v.counted(func() error { return v.tpm.CheckPIN(&rec.Lock, auth) })
+	if err == nil {
+		v.rearm(rec, auth)
+	}
+
+	return err
 }
 
 // CheckLock reports tpm.ErrLockInvalid if the user's lock can never be used
@@ -285,14 +316,19 @@ func (v *Vault) CheckLock() error {
 	return v.tpm.CheckLock(&rec.Lock)
 }
 
-// NewKey creates a signing key bound to the PIN and to a relying party.
-func (v *Vault) NewKey(rpIDHash [32]byte) (*tpm.Wrapped, *ecdsa.PublicKey, error) {
+// NewKey creates a signing key bound to the PIN and to a relying party. A
+// convenient one can also be used after a biometric check.
+func (v *Vault) NewKey(rpIDHash [32]byte, convenient bool) (*tpm.Wrapped, *ecdsa.PublicKey, error) {
 	rec, err := v.record()
 	if err != nil {
 		return nil, nil, err
 	}
 
-	return v.tpm.NewKey(&rec.Lock, rpIDHash)
+	if convenient && !rec.Convenience {
+		return nil, nil, ErrConvenienceOff
+	}
+
+	return v.tpm.NewKey(&rec.Lock, rpIDHash, convenient)
 }
 
 // Owns reports whether a wrapped key looks like one made here for this relying
@@ -314,6 +350,9 @@ func (v *Vault) Sign(pin string, key tpm.Wrapped, rpIDHash, digest [32]byte) ([]
 		sig, err = v.tpm.Sign(&rec.Lock, auth, key, rpIDHash, digest)
 		return err
 	})
+	if err == nil {
+		v.rearm(rec, auth)
+	}
 
 	return sig, err
 }

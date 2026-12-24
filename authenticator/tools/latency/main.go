@@ -63,7 +63,7 @@ func run(n int) (err error) {
 	}{
 		{"set up lock (and delete the last one)", setUp},
 		{"check PIN", func() error { return dev.CheckPIN(lock, auth) }},
-		{"create key", func() (err error) { key, _, err = dev.NewKey(lock, rp); return }},
+		{"create key", func() (err error) { key, _, err = dev.NewKey(lock, rp, false); return }},
 		{"sign (PIN proof + signature)", func() error { _, err := dev.Sign(lock, auth, *key, rp, rp); return err }},
 		{"change PIN (rotate)", func() error {
 			next, err := dev.Rotate(lock, auth, auth, noSave)

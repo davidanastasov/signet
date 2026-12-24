@@ -26,6 +26,9 @@ owner seed --> SRK (ECC P-256, recreated per operation, never stored)
                        policy = PolicySecret(A, policyRef = SHA-256(rpID))
 ```
 
+With [convenience](#convenience-a-face-instead-of-the-pin) on there is a second object beside A, and passkeys made for
+it have a policy with two branches.
+
 - The storage root key (SRK) is the standard ECC template. The TPM derives the same key from its owner seed every
   time, so `CreatePrimary` recreates it for each operation. Nothing is made persistent. The only NV index written is
   each user's epoch counter (next section). Each blob (parent, PIN object, signing key) is useless on another TPM, and
@@ -149,6 +152,58 @@ Every signature needs a PIN entry. Nothing is kept: no PIN, no token, no "recent
 `TestAttackCache` shows a second request without a PIN is refused. A TPM-enforced cache (a `PolicySecret` ticket with
 an expiry) is possible later; it has not been built.
 
+Convenience mode below does not change this. It signs without a PIN, but each signature needs its own face check.
+
+## Convenience: a face instead of the PIN
+
+Code: `authenticator/internal/tpm/convenience.go`, `internal/verify/convenience.go`, `internal/service/biometric.go`,
+`cmd/signet-verify`; plan 3 in the thesis repo.
+
+Off by default. `signet convenience on` (with the PIN) lets passkeys made for it sign after a face check by
+[Howdy](https://github.com/boltgolt/howdy). The TPM cannot see a face, so this path trusts `signetd`; the PIN path does not
+change.
+
+| Object | What it is |
+| --- | --- |
+| C | The convenience object, beside A under P_k. Auth value: 128 random bits, as hex. `NoDA`, so failures on it never spend the PIN's tries. `authPolicy = PolicyOR(CC(Duplicate) + PolicySecret(A), CC(ObjectChangeAuth) + PolicySecret(A))`: only the PIN moves it or changes its value. Made at the first `on` and then kept, because passkeys name it |
+| "PIN or face" passkey | `PolicyOR(PolicySecret(A, SHA-256(rpID)), PolicySecret(C, SHA-256(rpID)))` |
+| "PIN only" passkey | `PolicySecret(A, SHA-256(rpID))`, as without convenience. C never signs for it |
+
+- **The kind is chosen at registration** and is part of the key's name, so nothing changes it later. Passkeys from before
+  convenience are PIN only until registered again.
+- **Arming.** A PIN entry while convenience is on gives C a fresh value (`Arm`), which goes into the `signet` user's
+  persistent kernel keyring for 8 hours. The keyring outlives the service, which exits when idle, but not a reboot, and
+  never reaches the disk. The value is not stored anywhere else.
+- **Signing.** `GetAssertionWithoutPIN` needs all of: armed, a "PIN or face" passkey, the user's graphical session
+  active, local, on a seat and unlocked (asked of logind), and a passed check. The session is looked up by user, not by
+  the caller's process, because desktops start browsers outside any session. It is checked again after the face. A
+  caller that leaves during the check stops the camera, and nothing is signed.
+- **Five failed checks in a row** need the PIN. A check that could not run (no camera, no helper) does not count.
+- **What still takes the PIN:** creating, deleting, changing the PIN, turning convenience on or off. Creating can replace a
+  passkey: `CredentialExcluded` only helps if the caller sends an exclude list.
+- **Off, and a PIN change,** move C to the next epoch with a value nobody keeps. A value captured earlier is dead, also next to
+  a copy of the files it worked with (`TestAttackCapturedValue`).
+
+The check runs in `signet-verify`, one process per check, started by systemd for a connection to
+`/run/signet-verify.sock`, which only `signet` and root may open. It keeps the camera, Python and OpenCV away from the
+process that holds the TPM. It runs as root without capabilities, so Howdy's files and the camera need no new
+permissions, and it has no access to the TPM or the state. It runs the PAM service `signet` (`/etc/pam.d/signet`), which
+lists the allowed methods and ends in `pam_deny`. A module that asks for typed input is refused whatever the file says, so
+a login password never works here (`TestAttackTypedPassword`). polkit was not used because its one PAM stack falls
+back to the password. Only Howdy has been tried; a fingerprint module would go into the same file.
+
+What it costs:
+
+- **A face shows presence, not intent.** While armed, any program of the user can ask for a signature with a "PIN or face"
+  passkey and gets it if the user is in front of the camera (`TestAttackSilentAssertion`). A site the user has such a
+  passkey for can start the camera when its page is open. The window that appears comes from the extension; a program
+  that calls the service directly shows none.
+- **While armed, root or a compromised `signetd` signs** without a face: it can read C's value. The 8 hours are the
+  service's rule, not the TPM's.
+- **Howdy is a weak biometric,** as its own README says.
+
+None of this reaches "PIN only" passkeys.
+
 ## The service is its own system user
 
 `signetd` runs as the account `signet` (group `tss` for `/dev/tpmrm0`) on the system bus. Reason: if the daemon runs as
@@ -212,7 +267,7 @@ path).
 ```
 <root>/<uid>/            mode 0700
   passkeys.json          mode 0600, replaced atomically; written at every registration, deletion and signature
-  lock.json              mode 0600, replaced atomically; written only at setup and at a PIN change
+  lock.json              mode 0600, replaced atomically; written at setup, at a PIN change and when convenience is armed
   lock.next.json         mode 0600, only during a PIN change
   flock                  flock file, held while any of them is read or written
 ```
@@ -224,6 +279,7 @@ The files are JSON, with no version field: there is one format so far. `passkeys
 | `credentials[]` | `id`, `rpId`, `rpName`, `userId`, `userName`, `displayName`, `key` (`private`, `public`), `created` |
 | `counters` | signature counters, key = base64url SHA-256 of the credential ID |
 | `failures` | wrong PINs in a row, for the per-user limit |
+| `biometricFailures` | failed face checks in a row |
 
 `lock.json`:
 
@@ -233,9 +289,10 @@ The files are JSON, with no version field: there is one format so far. `passkeys
 | `epoch` | E: `handle`, `name`, `value` (k) |
 | `parent` | P_k: `private`, `public` |
 | `pin` | A under P_k: `private`, `public`, and the PIN derivation `salt`, `iterations` |
+| `convenience` | C under P_k: `private`, `public`, and `on`, the user's choice. Absent until convenience is first turned on |
 
 `lock.next.json`, a PIN change saved before E is incremented, has the same shape: `epoch.value` (k+1), `parent`
-(P_{k+1}), and `pin` with `duplicate`, `seed` (A moved to P_{k+1}) and the new `salt`, `iterations`. Saving the new lock
+(P_{k+1}), and `pin` with `duplicate`, `seed` (A moved to P_{k+1}) and the new `salt`, `iterations`, and C's `duplicate` and `seed` under `convenience` if there is one. Saving the new lock
 deletes it. If a crash loses that deletion, the next use finds E equal to the lock's epoch and drops it.
 
 Writes go to a temp file in the same folder, `fsync`, `rename`, `fsync` of the folder: no half-updated file. Every call
@@ -333,6 +390,8 @@ passkeys on the extension's toolbar button.
   already and lists even a single one, so the user sees it before the PIN. Closing the panel changes nothing. The badge
   stays until a sign-in succeeds: after a cancel or wrong PINs the user can pick again, and a pick while the PIN dialog is
   open replaces it. The accounts are those from when the page asked.
+- A pick takes the PIN, also for a "PIN or face" passkey: the face check needs a window that stays open, and the panel closes
+  when it loses the focus.
 - The panel is the same page as the chooser window. The browser draws both, so the site can neither read nor cover them.
   Only the panel hangs from the browser's own toolbar, where a site cannot imitate it, and only the user opens it.
 - The page is answered only with a passkey. Every refusal, "no passkey here" included, stays silent: `bridge.js`, out of
@@ -411,6 +470,12 @@ No result tables; each test states what it shows. `authenticator/test`, `authent
 | `TestAttackProbe` | A call without a PIN pipe never signs. `FindCredentials` lists account names without a PIN, to the caller's own user only |
 | `TestPINNotOnTheBus` | A bus monitor sees the call but not the PIN |
 | `TestDBusErrors`, `TestReadPIN` | Bad pipes (empty, too long, not a FIFO, never closed) are refused; an open pipe costs one second |
+| `TestAttackTypedPassword` (`cmd/signet-verify`) | A PAM file that asks for the login password: the check fails |
+| `TestAttackCapturedValue` (`internal/tpm`) | Holds C's value and a copy of the files: dead after a PIN change or after convenience is turned off |
+| `TestConvenience` (`internal/tpm`) | The TPM refuses C for a "PIN only" passkey and for another site; guesses at C do not count towards the lockout |
+| `TestSignWithoutPIN` (`internal/service`), `TestAttackWithoutPINOrFace` (D-Bus) | A "PIN only" passkey, a locked session, another user, or no session at all: refused, before the camera starts |
+| `TestAttackSilentAssertion` (`internal/service`) | The limit of convenience: a program of the user signs with a "PIN or face" passkey while the user is in front of the camera |
+| `TestCallerLeavesDuringCheck` (`internal/service`) | A caller that hangs up during the check: the check stops, nothing is signed |
 | `TestNothingWithoutVerification` | No credential is made or signed with a wrong or missing PIN, and a failed registration stores nothing |
 | `TestWrongRPIDFails`, `TestRejectsBadRequests` | Right ID for the wrong site finds nothing; malformed IDs are ignored; bad requests never reach the PIN check |
 | `TestRPID`, `TestBadRequests` (`nativehost`) | The RP ID and origin rules; bad requests are answered without touching the bus |
@@ -497,8 +562,8 @@ Each was checked against the code and tests.
 - **Recovery.** Losing the TPM, or forgetting the PIN, loses every passkey. Root runs `sudo signet user reset USER`, which
   deletes the user's epoch counter and folder; removing the folder by hand would leave the counter on the TPM. Each site
   needs a second way to sign in.
-- **Coverage.** No iframes, no entries in the browser's own autofill list (a toolbar button instead), no fingerprint or face, no
-  `hmac-secret` or PRF, ES256 only, no attestation.
+- **Coverage.** No iframes, no entries in the browser's own autofill list (a toolbar button instead), no fingerprint (a face only through
+  Howdy, see [Convenience](#convenience-a-face-instead-of-the-pin)), no `hmac-secret` or PRF, ES256 only, no attestation.
 - **Not tied to the boot state.** Keys could be bound to PCR values so they stop working if startup was tampered with.
   Not built.
 

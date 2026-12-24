@@ -1,0 +1,9 @@
+# Only signetd may ask for a face check. signetd.service starts this socket.
+[Unit]
+Description=Signet face check socket
+
+[Socket]
+ListenStream=/run/signet-verify.sock
+SocketUser=signet
+SocketMode=0600
+Accept=yes

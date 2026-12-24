@@ -42,15 +42,21 @@ type Lock struct {
 	Epoch     uint64  `json:"epoch"`     // k
 	Parent    Wrapped `json:"parent"`    // P_k, under the SRK
 	PIN       Wrapped `json:"pin"`       // A, under P_k
+	// Conv is C, under P_k: nil until convenience is first turned on, then kept
+	// for good, because passkeys name it (convenience.go).
+	Conv *Wrapped `json:"conv"`
 }
 
-// Pending is a rotation saved before E is incremented: A, moved to P_{k+1}
-// but not yet imported. Complete finishes it.
+// Pending is a rotation saved before E is incremented: A, and C if there is
+// one, moved to P_{k+1} but not yet imported. Complete finishes it.
 type Pending struct {
 	Epoch     uint64  `json:"epoch"`  // k+1
 	Parent    Wrapped `json:"parent"` // P_{k+1}
 	Duplicate []byte  `json:"duplicate"`
 	Seed      []byte  `json:"seed"`
+
+	ConvDuplicate []byte `json:"convDuplicate"`
+	ConvSeed      []byte `json:"convSeed"`
 }
 
 // loaded is an object in the TPM.
@@ -284,27 +290,30 @@ func loadInEpoch(conn transport.TPM, parent loaded, l *Lock, k uint64, w Wrapped
 	defer done()
 	o, err := loadUnder(conn, parent.auth(sess), w)
 	if err != nil {
-		return o, fmt.Errorf("load PIN object: %w", mapEpochError(err))
+		return o, fmt.Errorf("load lock object: %w", mapEpochError(err))
 	}
 
 	return o, nil
 }
 
 // withPIN runs fn with A loaded: only while E == k. Only A stays loaded.
-func (s srk) withPIN(l *Lock, fn func(loaded) error) error {
+func (s srk) withPIN(l *Lock, fn func(loaded) error) error { return s.withChild(l, l.PIN, fn) }
+
+// withChild runs fn with a child of P_k loaded, A or C.
+func (s srk) withChild(l *Lock, w Wrapped, fn func(loaded) error) error {
 	p, err := s.load(l.Parent)
 	if err != nil {
 		return err
 	}
 
-	a, err := loadInEpoch(s.conn, p, l, l.Epoch, l.PIN)
+	o, err := loadInEpoch(s.conn, p, l, l.Epoch, w)
 	flush(s.conn, p.handle)
 	if err != nil {
 		return err
 	}
-	defer flush(s.conn, a.handle)
+	defer flush(s.conn, o.handle)
 
-	return fn(a)
+	return fn(o)
 }
 
 // newParent creates P_k under the SRK.
@@ -332,41 +341,63 @@ func (s srk) moveTo(a, parent loaded, auth []byte) (*tpm2.DuplicateResponse, err
 		return nil, err
 	}
 	defer done()
+
+	return s.duplicate(a, parent, sess)
+}
+
+// duplicate moves A or C to a new parent, with a session that authorizes it.
+func (s srk) duplicate(o, parent loaded, sess tpm2.Session) (*tpm2.DuplicateResponse, error) {
 	rsp, err := tpm2.Duplicate{
-		ObjectHandle:    a.auth(sess),
+		ObjectHandle:    o.auth(sess),
 		NewParentHandle: parent.named(),
 		Symmetric:       tpm2.TPMTSymDef{Algorithm: tpm2.TPMAlgNull},
 	}.Execute(s.conn)
 	if err != nil {
-		return nil, fmt.Errorf("move PIN object: %w", mapError(err))
+		return nil, fmt.Errorf("move lock object: %w", mapError(err))
 	}
 
 	return rsp, nil
 }
 
-// finish imports a moved A under P_{k+1}, which E must already allow.
+// finish imports the moved A and C under P_{k+1}, which E must already allow.
 func (s srk) finish(l *Lock, pending *Pending, parent loaded) (*Lock, error) {
+	out := *l
+	out.Epoch, out.Parent = pending.Epoch, pending.Parent
+	var err error
+	if out.PIN, err = s.importInEpoch(l, pending, parent, l.PIN.Public, pending.Duplicate, pending.Seed); err != nil {
+		return nil, err
+	}
+
+	if l.Conv != nil {
+		c, err := s.importInEpoch(l, pending, parent, l.Conv.Public, pending.ConvDuplicate, pending.ConvSeed)
+		if err != nil {
+			return nil, err
+		}
+
+		out.Conv = &c
+	}
+
+	return &out, nil
+}
+
+func (s srk) importInEpoch(l *Lock, pending *Pending, parent loaded, public, duplicate, seed []byte) (Wrapped, error) {
 	sess, done, err := epochSession(s.conn, l, pending.Epoch)
 	if err != nil {
-		return nil, err
+		return Wrapped{}, err
 	}
 	defer done()
 	rsp, err := tpm2.Import{
 		ParentHandle: parent.auth(sess),
-		ObjectPublic: tpm2.BytesAs2B[tpm2.TPMTPublic](l.PIN.Public),
-		Duplicate:    tpm2.TPM2BPrivate{Buffer: pending.Duplicate},
-		InSymSeed:    tpm2.TPM2BEncryptedSecret{Buffer: pending.Seed},
+		ObjectPublic: tpm2.BytesAs2B[tpm2.TPMTPublic](public),
+		Duplicate:    tpm2.TPM2BPrivate{Buffer: duplicate},
+		InSymSeed:    tpm2.TPM2BEncryptedSecret{Buffer: seed},
 		Symmetric:    tpm2.TPMTSymDef{Algorithm: tpm2.TPMAlgNull},
 	}.Execute(s.conn)
 	if err != nil {
-		return nil, fmt.Errorf("import PIN object: %w", mapEpochError(err))
+		return Wrapped{}, fmt.Errorf("import lock object: %w", mapEpochError(err))
 	}
 
-	out := *l
-	out.Epoch, out.Parent = pending.Epoch, pending.Parent
-	out.PIN = Wrapped{Private: rsp.OutPrivate.Buffer, Public: l.PIN.Public}
-
-	return &out, nil
+	return Wrapped{Private: rsp.OutPrivate.Buffer, Public: public}, nil
 }
 
 // ---- E ----
@@ -573,8 +604,8 @@ func (t *TPM) CheckPIN(l *Lock, auth []byte) error {
 	})
 }
 
-// Rotate changes the PIN and moves A to a new epoch, so that every older copy
-// of the lock stops working. newAuth may equal oldAuth. save must store the
+// Rotate changes the PIN and moves A and C to a new epoch, so that every older
+// copy of the lock stops working. C also gets a value nobody keeps. newAuth may equal oldAuth. save must store the
 // pending rotation durably: it is called before E is incremented, and after a
 // crash Complete finishes it.
 func (t *TPM) Rotate(l *Lock, oldAuth, newAuth []byte, save func(*Pending) error) (*Lock, error) {
@@ -607,20 +638,12 @@ func (t *TPM) Rotate(l *Lock, oldAuth, newAuth []byte, save func(*Pending) error
 		if err != nil {
 			return err
 		}
-		defer flush(s.conn, a.handle)
 
-		// Round 2: SRK, A, P_{k+1}. Move A, save, increment, import.
-		nextParent, err := s.load(next)
-		if err != nil {
-			return err
-		}
-		defer flush(s.conn, nextParent.handle)
-		dup, err := s.moveTo(a, nextParent, newAuth)
+		pending, err := s.moveLock(l, a, next, newAuth)
 		if err != nil {
 			return err
 		}
 
-		pending := &Pending{Epoch: l.Epoch + 1, Parent: next, Duplicate: dup.Duplicate.Buffer, Seed: dup.OutSymSeed.Buffer}
 		if err := save(pending); err != nil {
 			return fmt.Errorf("save pending rotation: %w", err)
 		}
@@ -629,12 +652,69 @@ func (t *TPM) Rotate(l *Lock, oldAuth, newAuth []byte, save func(*Pending) error
 			return err
 		}
 
+		// Last round: SRK, P_{k+1}.
+		nextParent, err := s.load(next)
+		if err != nil {
+			return err
+		}
+		defer flush(s.conn, nextParent.handle)
 		out, err = s.finish(l, pending, nextParent)
 
 		return err
 	})
 
 	return out, err
+}
+
+// moveLock moves A, and C if there is one, to the parent next. It flushes a.
+func (s srk) moveLock(l *Lock, a loaded, next Wrapped, auth []byte) (*Pending, error) {
+	pending := &Pending{Epoch: l.Epoch + 1, Parent: next}
+	var change, move tpm2.Session
+	// Round 2: SRK, A, P_{k+1}. Move A, and prove the PIN for C while A is loaded.
+	err := func() error {
+		defer flush(s.conn, a.handle)
+		nextParent, err := s.load(next)
+		if err != nil {
+			return err
+		}
+		defer flush(s.conn, nextParent.handle)
+		dup, err := s.moveTo(a, nextParent, auth)
+		if err != nil {
+			return err
+		}
+
+		pending.Duplicate, pending.Seed = dup.Duplicate.Buffer, dup.OutSymSeed.Buffer
+		if l.Conv == nil {
+			return nil
+		}
+
+		if change, _, err = s.convSession(l, a, auth, tpm2.TPMCCObjectChangeAuth); err != nil {
+			return err
+		}
+
+		move, _, err = s.convSession(l, a, auth, tpm2.TPMCCDuplicate)
+
+		return err
+	}()
+	for _, sess := range []tpm2.Session{change, move} {
+		if sess != nil {
+			defer flush(s.conn, sess.Handle())
+		}
+	}
+
+	if err != nil || l.Conv == nil {
+		return pending, err
+	}
+
+	// Round 3: SRK, C, and P_k or P_{k+1}.
+	dup, err := s.moveConv(l, next, change, move)
+	if err != nil {
+		return nil, err
+	}
+
+	pending.ConvDuplicate, pending.ConvSeed = dup.Duplicate.Buffer, dup.OutSymSeed.Buffer
+
+	return pending, nil
 }
 
 // changePIN changes A's PIN under P_k and returns the new private area.

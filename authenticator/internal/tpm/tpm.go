@@ -170,9 +170,10 @@ func deriveSRK(conn transport.TPM, wantName []byte, fn func(srk) error) error {
 // NewKey creates an ECDSA P-256 signing key that can only be used after proving
 // the PIN, and only for the given policyRef (the hash of the relying party ID).
 // Creating a key does not require the PIN. The key is bound to the lock's PIN
-// object, whose name never changes, not to an epoch.
-func (t *TPM) NewKey(l *Lock, policyRef [32]byte) (*Wrapped, *ecdsa.PublicKey, error) {
-	policy, err := keyPolicy(l, policyRef)
+// object, whose name never changes, not to an epoch. A convenient key also
+// accepts the convenience object, which the lock must have.
+func (t *TPM) NewKey(l *Lock, policyRef [32]byte, convenient bool) (*Wrapped, *ecdsa.PublicKey, error) {
+	policy, err := keyPolicy(l, policyRef, convenient)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -209,37 +210,29 @@ func (t *TPM) NewKey(l *Lock, policyRef [32]byte) (*Wrapped, *ecdsa.PublicKey, e
 }
 
 // KeyMatches reports whether a wrapped key claims to be one of ours for this
-// lock and policyRef. It does not use the TPM: a forged public area passes
-// here and is then rejected by the TPM when the key is loaded.
+// lock and policyRef, of either kind. It does not use the TPM: a forged public
+// area passes here and is then rejected by the TPM when the key is loaded.
 func KeyMatches(l *Lock, key Wrapped, policyRef [32]byte) bool {
-	policy, err := keyPolicy(l, policyRef)
-	if err != nil {
-		return false
-	}
-
-	pub, err := tpm2.Unmarshal[tpm2.TPMTPublic](key.Public)
-	if err != nil {
-		return false
-	}
-
-	want := keyTemplate(policy)
-
-	return pub.Type == want.Type && pub.NameAlg == want.NameAlg &&
-		pub.ObjectAttributes == want.ObjectAttributes &&
-		bytes.Equal(pub.AuthPolicy.Buffer, policy)
+	policy, err := keyPolicy(l, policyRef, false)
+	return err == nil && keyHasPolicy(key, policy) || AllowsConvenience(l, key, policyRef)
 }
 
 // Sign signs a SHA-256 digest and returns an ASN.1 DER ECDSA signature. The PIN
 // authorization is proven in the TPM policy session that signs. The TPM resets a
 // policy session when it is used, so one proof gives exactly one signature.
 func (t *TPM) Sign(l *Lock, auth []byte, key Wrapped, policyRef, digest [32]byte) ([]byte, error) {
+	return t.signWith(l, l.PIN, auth, key, policyRef, digest)
+}
+
+// signWith signs through an object of the lock, A or C, and its value.
+func (t *TPM) signWith(l *Lock, w Wrapped, auth []byte, key Wrapped, policyRef, digest [32]byte) ([]byte, error) {
 	if err := checkAuth(auth); err != nil {
 		return nil, err
 	}
 
 	var der []byte
 	err := t.withSRK(l.SRKName, func(s srk) error {
-		return s.withPIN(l, func(a loaded) error {
+		return s.withChild(l, w, func(a loaded) error {
 			return s.withObject(key, func(keyHandle tpm2.TPMHandle, keyName tpm2.TPM2BName) error {
 				// Salted, so the digest cannot be swapped on the bus.
 				policy, done, err := tpm2.PolicySession(s.conn, tpm2.TPMAlgSHA256, 16, tpm2.Salted(s.handle, s.pub))
@@ -251,6 +244,17 @@ func (t *TPM) Sign(l *Lock, auth []byte, key Wrapped, policyRef, digest [32]byte
 
 				if err := s.proveSecret(policy, a, auth, policyRef[:]); err != nil {
 					return err
+				}
+
+				if AllowsConvenience(l, key, policyRef) {
+					branches, err := l.keyBranches(policyRef)
+					if err != nil {
+						return err
+					}
+
+					if _, err := (tpm2.PolicyOr{PolicySession: policy.Handle(), PHashList: branches}).Execute(s.conn); err != nil {
+						return fmt.Errorf("key policy: %w", err)
+					}
 				}
 
 				rsp, err := tpm2.Sign{
@@ -319,14 +323,24 @@ func (t *TPM) Lockout() (Lockout, error) {
 	return l, nil
 }
 
-// keyPolicy is the policy digest PolicySecret(PIN object, policyRef).
-func keyPolicy(l *Lock, policyRef [32]byte) ([]byte, error) {
-	pub, err := tpm2.Unmarshal[tpm2.TPMTPublic](l.PIN.Public)
-	if err != nil {
-		return nil, fmt.Errorf("parse PIN object: %w", err)
+// keyPolicy is PolicySecret(A, policyRef), or for a convenience key the OR of
+// that and PolicySecret(C, policyRef).
+func keyPolicy(l *Lock, policyRef [32]byte, convenient bool) ([]byte, error) {
+	if !convenient {
+		return secretPolicy(l.PIN, policyRef)
 	}
 
-	name, err := tpm2.ObjectName(pub)
+	branches, err := l.keyBranches(policyRef)
+	if err != nil {
+		return nil, err
+	}
+
+	return policyDigest(tpm2.PolicyOr{PHashList: branches})
+}
+
+// secretPolicy is the policy digest PolicySecret(object, policyRef).
+func secretPolicy(w Wrapped, policyRef [32]byte) ([]byte, error) {
+	name, err := nameOf(w)
 	if err != nil {
 		return nil, err
 	}

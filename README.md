@@ -11,7 +11,7 @@ Requirements:
 
 - Linux with a TPM 2.0, systemd and D-Bus. The service finds the TPM by itself; on a machine with several, set
   `TPM_PATH` (see [the overview](docs/overview.md#build-test-install)).
-- Go 1.27 or newer.
+- Go 1.27 or newer, a C compiler and the PAM headers (`pam` on Arch, `libpam0g-dev` on Debian and Ubuntu).
 - A graphical pinentry (`pinentry-gnome3`, `pinentry-qt` or `pinentry-gtk`).
 
 ```sh
@@ -58,6 +58,7 @@ same commands and restart; to uninstall, delete the `.xpi`.
 | Program       | What it is                                                                                              | Who starts it                                |
 | ------------- | ------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
 | `signetd`     | The system service: holds the keys, talks to the TPM                                                    | D-Bus, on the first call; it exits when idle |
+| `signet-verify` | Checks your face with Howdy when convenience is on                                                         | `signetd`, through systemd                   |
 | `signet-host` | The native messaging host: carries requests between the extension and the service, shows the PIN dialog | The browser                                  |
 | `signet`      | The command line tool                                                                                   | You                                          |
 
@@ -68,8 +69,9 @@ same commands and restart; to uninstall, delete the `.xpi`.
 | `signet status`                                           | Shows your PIN (set, blocked, wrong PINs left), how many passkeys you have, and whether the TPM is set up safely                              | user  |
 | `signet pin set`                                          | Sets your PIN (once, before the first passkey)                                                                                                | user  |
 | `signet pin change`                                       | Changes your PIN; your passkeys keep working, and an old copy of the files with the old PIN no longer does                                    | user  |
-| `signet passkey list`                                     | Lists your passkeys: date, site, account, credential ID                                                                                       | user  |
-| `signet passkey create <site> <account> [--discoverable]` | Creates a passkey by hand, for testing                                                                                                        | user  |
+| `signet convenience on` or `off`                          | Lets your face replace the PIN for passkeys made as "PIN or face" (needs [Howdy](https://github.com/boltgolt/howdy)). Off by default; [what it costs](docs/design.md#convenience-a-face-instead-of-the-pin) | user  |
+| `signet passkey list`                                     | Lists your passkeys: date, site, account, method, credential ID                                                                                       | user  |
+| `signet passkey create <site> <account> [--discoverable] [--convenience]` | Creates a passkey by hand, for testing                                                                                                        | user  |
 | `signet passkey sign <site> [<id>]`                       | Signs in by hand and checks the signature                                                                                                     | user  |
 | `signet passkey delete <id>`                              | Deletes one of your passkeys (`<id>` from `signet passkey list`); asks for the PIN. The site keeps its copy of the public key                 | user  |
 | `sudo signet user unblock <user>`                         | Allows PIN entry again for the user (a name or user ID) after 8 wrong PINs in a row                                                           | root  |

@@ -58,3 +58,34 @@ func TestLockAndPending(t *testing.T) {
 		t.Fatal("damaged lock, but no error")
 	}
 }
+
+// The convenience object and the choice survive a round trip; a lock from
+// before convenience has neither.
+func TestConvenienceInLock(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	with := testLock(5)
+	with.Lock.Conv, with.Convenience = &tpm.Wrapped{Private: []byte("private"), Public: []byte("public")}, true
+	for _, want := range []Lock{testLock(5), with} {
+		if err := s.SaveLock(want); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := s.SavePending(Pending{Pending: tpm.Pending{ConvDuplicate: []byte("dup"), ConvSeed: []byte("seed")}}); err != nil {
+			t.Fatal(err)
+		}
+
+		l, pending, err := s.Lock()
+		if err != nil || l.Convenience != want.Convenience || (l.Lock.Conv == nil) != (want.Lock.Conv == nil) ||
+			string(pending.ConvDuplicate) != "dup" || string(pending.ConvSeed) != "seed" {
+			t.Fatalf("got %+v, %+v, %v, want %+v", l, pending, err, want)
+		}
+
+		if l.Lock.Conv != nil && (string(l.Lock.Conv.Private) != "private" || string(l.Lock.Conv.Public) != "public") {
+			t.Fatalf("convenience object %+v", l.Lock.Conv)
+		}
+	}
+}

@@ -8,6 +8,7 @@
 // session configuration, a browser asking for secret storage starts ksecretd on
 // the real home and display, which asks the user for the wallet password.
 import { spawn, execFileSync } from "node:child_process";
+import { createServer } from "node:net";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -58,6 +59,13 @@ export const inChooser = (action) => `(() => {
     site: document.querySelector(".site").textContent, accounts: cards.map((c) => c.innerText.split("\\n")),
     button: document.getElementById("cancel").textContent,
   };
+  setTimeout(() => { ${action} }, 50);
+  return JSON.stringify(shown);
+})()`;
+// Runs in the window during a face check: what it shows, then an action.
+export const whileChecking = (action = "") => `(() => {
+  if (document.getElementById("checking").hidden) return null;
+  const shown = { title: document.getElementById("choose").textContent, status: document.getElementById("status").textContent };
   setTimeout(() => { ${action} }, 50);
   return JSON.stringify(shown);
 })()`;
@@ -281,11 +289,24 @@ done
   return path;
 }
 
+// Stands in for signet-verify: answers with face.result, or hangs for "hang".
+function verifier(path) {
+  const face = { result: "ok", checks: 0, cancelled: 0 };
+  face.server = createServer((socket) => {
+    face.checks++;
+    socket.on("error", () => {});
+    socket.on("close", () => face.result === "hang" && face.cancelled++);
+    socket.on("data", () => face.result !== "hang" && setTimeout(() => socket.end(`${face.result}\n`), 500));
+  }).listen(path);
+  return face;
+}
+
 // Sets everything up, calls fn, and tears everything down.
 // The TPM is a throwaway software one unless tpm names another.
 export async function deploy(name, fn, tpm) {
   const home = mkdtempSync(join(tmpdir(), `signet-${name}-`));
   let browser;
+  const face = verifier(join(home, "verify"));
   try {
     const bin = join(home, "bin");
     for (const [dir, pkg] of [["authenticator", "./cmd/..."], ["client", "./cmd/..."], ["test/browser", "./rp"]]) {
@@ -302,7 +323,7 @@ export async function deploy(name, fn, tpm) {
     const env = {
       PATH: process.env.PATH, LANG: process.env.LANG ?? "C.UTF-8", HOME: home, XDG_RUNTIME_DIR: home,
       DBUS_SESSION_BUS_ADDRESS: bus, DBUS_SYSTEM_BUS_ADDRESS: bus, TPM_PATH: tpm ?? `unix:${sock}`,
-      SIGNET_STATE: join(home, "state"), SIGNET_PINENTRY: pinentry(home), MOZ_HEADLESS: "1",
+      SIGNET_STATE: join(home, "state"), SIGNET_PINENTRY: pinentry(home), SIGNET_VERIFY_SOCKET: join(home, "verify"), MOZ_HEADLESS: "1",
     };
     const answers = (...list) => writeFileSync(join(home, "answers"), list.join("\n") + "\n");
     const daemon = start(join(bin, "signetd"), ["-idle", "0"], { env });
@@ -320,12 +341,13 @@ export async function deploy(name, fn, tpm) {
         catch (e) { return JSON.stringify({exception: e.name, message: e.message}); }
       })()`));
     };
-    await fn({ home, env, bin, daemon, answers, open, browser });
+    await fn({ home, env, bin, daemon, answers, open, browser, face });
   } catch (e) {
     if (children.length) console.error(children.map((c) => c.log).filter((l) => l?.includes("signet")).join("\n"));
     throw e;
   } finally {
     browser?.close();
+    face.server.close();
     for (const c of children.splice(0)) c.kill("SIGKILL");
     await sleep(300);
     rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

@@ -42,13 +42,15 @@ type Response struct {
 	Error  *Error `json:"error,omitempty"`
 }
 
-// Question asks the extension something before the answer: which account to use,
-// or which origins an RP ID lists as related. Offer is Choose for a conditional
-// request: it waits until the user opens it, and can be answered again. One field is set.
+// Question is a message to the extension before the answer. Choose opens the
+// extension's window and Close closes it. Offer is Choose for a conditional request: it
+// waits until the user opens it, and can be answered again. Related asks which origins
+// an RP ID lists as related. One field is set.
 type Question struct {
 	Choose  *ChooseRequest  `json:"choose,omitempty"`
-	Related *RelatedRequest `json:"related,omitempty"`
 	Offer   *ChooseRequest  `json:"offer,omitempty"`
+	Related *RelatedRequest `json:"related,omitempty"`
+	Close   bool            `json:"close,omitempty"`
 }
 
 type RelatedRequest struct {
@@ -60,17 +62,31 @@ type ChooseRequest struct {
 	RPName   string          `json:"rpName,omitempty"`
 	Site     string          `json:"site,omitempty"` // the page's, if it is only related to the RP ID
 	Accounts []ChooseAccount `json:"accounts"`
+	// Create asks how the new passkey may be used, instead of which account to use.
+	Create bool `json:"create,omitempty"`
+	// Checking means the only account's biometric check is running already.
+	Checking bool `json:"checking,omitempty"`
 }
 
 type ChooseAccount struct {
 	UserName    string `json:"userName"`
 	DisplayName string `json:"displayName"`
+	Biometric   bool   `json:"biometric,omitempty"` // can sign in without the PIN now
 }
 
-// Answer replies to a Question. Choice is an index into Accounts, or null when the
-// user closed the chooser. Origins is null when there is no usable list.
+// Ways to sign in, or for a new passkey the most convenient one it allows.
+const (
+	methodPIN       = "pin"
+	methodBiometric = "biometric"
+)
+
+// Answer is an index into Accounts, or null when the user closed the window,
+// and a method. After "biometric" the window stays open during the check, and a
+// second answer may switch to the PIN. To Related it is only Origins, null when
+// there is no usable list.
 type Answer struct {
 	Choice  *int     `json:"choice"`
+	Method  string   `json:"method"`
 	Origins []string `json:"origins"`
 }
 

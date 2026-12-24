@@ -36,8 +36,10 @@ const usage = `Usage: signet <command>
   pin set                      set your PIN
   pin change                   change your PIN
 
+  convenience on|off           sign in with your face instead of the PIN, for passkeys made for it
+
   passkey list                 list your passkeys
-  passkey create <site> <account> [--discoverable]
+  passkey create <site> <account> [--discoverable] [--convenience]
                                create a passkey by hand, for a site like example.com
   passkey sign <site> [<id>]   sign in by hand and check the signature
   passkey delete <id>          delete a passkey; <id> comes from passkey list
@@ -94,6 +96,10 @@ func run(ctx context.Context, args []string) error {
 	case "pin set", "pin change":
 		if n == 2 {
 			return a.pin(ctx, args[1])
+		}
+	case "convenience on", "convenience off":
+		if n == 2 {
+			return a.convenience(ctx, args[1])
 		}
 	case "passkey list":
 		if n == 2 {
@@ -173,8 +179,16 @@ func (a *app) status(ctx context.Context) error {
 		tpm = tpmcheck.Finding{Name: "TPM", Result: tpmcheck.Warn, Value: fmt.Sprintf("%d warnings", warns), Fix: "signet tpm"}
 	}
 
+	conv := tpmcheck.Finding{Name: "Convenience", Result: tpmcheck.Info, Value: "off: every sign-in takes the PIN"}
+	switch {
+	case info.Armed:
+		conv.Value = "on: your face can replace the PIN"
+	case info.Convenience:
+		conv.Value = "on, after your next PIN entry"
+	}
+
 	tpmcheck.Rows(os.Stdout, []tpmcheck.Finding{
-		pin,
+		pin, conv,
 		{Name: "Passkeys", Result: tpmcheck.Info, Value: strconv.Itoa(len(list))},
 		tpm,
 	}, colorful())
@@ -246,6 +260,28 @@ func (a *app) pin(ctx context.Context, what string) error {
 	return nil
 }
 
+func (a *app) convenience(ctx context.Context, what string) error {
+	dialogs, err := a.dialogs()
+	if err != nil {
+		return err
+	}
+
+	err = prompt.Verify(ctx, dialogs, prompt.Ceremony{Convenience: what}, func(pin string) error {
+		return a.client.SetConvenience(ctx, what == "on", pin)
+	})
+	if err != nil {
+		return err
+	}
+
+	fmt.Println("convenience is " + what)
+	if what == "on" {
+		fmt.Println("It works for passkeys you make from now on as \"PIN or face\". While it is on, any program\n" +
+			"running as you can sign in with those passkeys when you are in front of the camera.")
+	}
+
+	return nil
+}
+
 func (a *app) list(ctx context.Context) error {
 	list, err := a.client.List(ctx)
 	if err != nil {
@@ -259,9 +295,14 @@ func (a *app) list(ctx context.Context) error {
 
 	// Errors come back from Flush: the writer only buffers.
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "CREATED\tSITE\tACCOUNT\tID")
+	_, _ = fmt.Fprintln(w, "CREATED\tSITE\tACCOUNT\tMETHOD\tID")
 	for _, c := range list {
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", c.Created.Format("2006-01-02"), prompt.Clean(c.RPID), prompt.Clean(c.UserName), b64.EncodeToString(c.CredentialID))
+		method := "PIN"
+		if c.Convenience {
+			method = "PIN or face"
+		}
+
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", c.Created.Format("2006-01-02"), prompt.Clean(c.RPID), prompt.Clean(c.UserName), method, b64.EncodeToString(c.CredentialID))
 	}
 
 	return w.Flush()
@@ -302,10 +343,16 @@ func (a *app) delete(ctx context.Context, arg string) error {
 }
 
 func (a *app) create(ctx context.Context, args []string) error {
-	resident := slices.Contains(args, "--discoverable")
-	args = slices.DeleteFunc(args, func(s string) bool { return s == "--discoverable" })
+	resident, convenient := slices.Contains(args, "--discoverable"), slices.Contains(args, "--convenience")
+	args = slices.DeleteFunc(args, func(s string) bool { return s == "--discoverable" || s == "--convenience" })
 	if len(args) != 2 {
-		return errors.New("use: signet passkey create <site> <account> [--discoverable]")
+		return errors.New("use: signet passkey create <site> <account> [--discoverable] [--convenience]")
+	}
+
+	if convenient { // before a PIN is typed for nothing
+		if info, err := a.client.Info(ctx); err != nil || !info.Convenience {
+			return errors.Join(err, errors.New("convenience is off; turn it on first: signet convenience on"))
+		}
 	}
 
 	dialogs, err := a.dialogs()
@@ -316,6 +363,7 @@ func (a *app) create(ctx context.Context, args []string) error {
 	request := dbusapi.MakeCredentialRequest{
 		RPID: args[0], ClientDataHash: make([]byte, 32), UserID: []byte(args[1]), UserName: args[1],
 		ResidentKey: resident, Algorithms: []int64{-7}, // ES256
+		Convenience: convenient,
 	}
 	var reg *dbusapi.Registration
 	err = prompt.Verify(ctx, dialogs, prompt.Ceremony{Register: true, RPID: args[0], Account: args[1]}, func(pin string) (err error) {
@@ -376,12 +424,26 @@ func (a *app) sign(ctx context.Context, args []string) error {
 
 	request := dbusapi.GetAssertionRequest{RPID: rpID, ClientDataHash: hash[:], CredentialID: found[0].CredentialID}
 	var got *dbusapi.Assertion
-	err = prompt.Verify(ctx, dialogs, prompt.Ceremony{RPID: rpID, Account: found[0].Name}, func(pin string) (err error) {
-		got, err = a.client.GetAssertion(ctx, request, pin)
-		return err
-	})
-	if err != nil {
-		return err
+	if found[0].Biometric {
+		fmt.Fprintln(os.Stderr, "Look at the camera.")
+		if got, err = a.client.GetAssertionWithoutPIN(ctx, request); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+
+			fmt.Fprintln(os.Stderr, "That did not work. Enter your PIN.")
+			got = nil
+		}
+	}
+
+	if got == nil {
+		err = prompt.Verify(ctx, dialogs, prompt.Ceremony{RPID: rpID, Account: found[0].Name}, func(pin string) (err error) {
+			got, err = a.client.GetAssertion(ctx, request, pin)
+			return err
+		})
+		if err != nil {
+			return err
+		}
 	}
 
 	fmt.Printf("id:        %s\nuser:      %s\nsignature: %s\n", b64.EncodeToString(got.CredentialID), got.UserHandle, b64.EncodeToString(got.Signature))

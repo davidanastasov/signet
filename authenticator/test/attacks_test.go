@@ -259,3 +259,31 @@ func TestAttackLatency(t *testing.T) {
 		}
 	})
 }
+
+// The real daemon has no login session or face helper on this bus: a call
+// without the PIN never signs, whatever convenience says.
+func TestAttackWithoutPINOrFace(t *testing.T) {
+	d := deploy(t)
+	t.Cleanup(func() { _ = d.call("SetConvenience", nil, []any{false}, pin) }) // empties the keyring entry
+	ctx := context.Background()
+	if err := d.client.SetConvenience(ctx, true, "wrong-pin"); !errors.As(err, new(dbusapi.WrongPIN)) {
+		t.Fatalf("turned on with a wrong PIN: %v", err)
+	}
+
+	if err := d.client.SetConvenience(ctx, true, pin); err != nil {
+		t.Fatal(err)
+	}
+
+	req := makeRequest()
+	req["convenience"] = true
+	var made map[string]dbus.Variant
+	if err := d.call("MakeCredential", &made, []any{req}, pin); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := d.client.GetAssertionWithoutPIN(ctx, dbusapi.GetAssertionRequest{
+		RPID: rpID, ClientDataHash: make([]byte, 32), CredentialID: made["credentialId"].Value().([]byte),
+	})
+	wantError(t, err, "PinNeeded")
+	report("6c-no-session", "blocked", "with convenience armed, no signature without the user's desktop session and a face")
+}

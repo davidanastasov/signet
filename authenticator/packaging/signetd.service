@@ -2,6 +2,8 @@
 # first call (packaging/dbus/*.service) and it exits after a minute without calls.
 [Unit]
 Description=Signet passkey service
+Wants=signet-verify.socket
+After=signet-verify.socket
 
 [Service]
 Type=dbus

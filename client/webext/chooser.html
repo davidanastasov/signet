@@ -9,16 +9,37 @@
   <script src="chooser.js" defer></script>
 </head>
 <body>
+  <svg hidden>
+    <symbol id="icon-face" viewBox="0 0 24 24">
+      <path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M9 9v1M15 9v1M9 14.5a4 4 0 0 0 6 0"/>
+    </symbol>
+    <symbol id="icon-pin" viewBox="0 0 24 24">
+      <path d="M5 5h.01M12 5h.01M19 5h.01M5 12h.01M12 12h.01M19 12h.01M12 19h.01" stroke-width="3.4"/>
+    </symbol>
+  </svg>
   <main>
     <header>
       <p class="brand">Signet</p>
       <h1 id="choose">Choose an account</h1>
-      <p class="site">to sign in to <strong id="rp-name"></strong> <span id="rp-id"></span></p>
+      <p class="site"><span id="purpose">to sign in to</span> <strong id="rp-name"></strong> <span id="rp-id"></span></p>
       <p class="site" id="requester" hidden></p>
     </header>
     <p id="loading" role="status">Loading…</p>
     <ul id="accounts" aria-labelledby="choose"></ul>
+    <div id="methods" class="methods" hidden>
+      <button type="button" id="face" class="method" disabled><svg class="icon" aria-hidden="true"><use href="#icon-face"/></svg>Face</button>
+      <button type="button" id="pin" class="method" disabled><svg class="icon" aria-hidden="true"><use href="#icon-pin"/></svg>PIN</button>
+    </div>
+    <div id="checking" class="methods" hidden>
+      <div class="looking"><svg class="icon" aria-hidden="true"><use href="#icon-face"/></svg><p role="status" id="status"></p></div>
+      <button type="button" id="use-pin" class="method"><svg class="icon" aria-hidden="true"><use href="#icon-pin"/></svg>Use PIN</button>
+    </div>
     <button type="button" id="cancel" class="cancel">Choose another method</button>
   </main>
+  <template id="kind-face"><svg class="icon" aria-hidden="true"><use href="#icon-face"/></svg></template>
+  <template id="kind-pin"><svg class="icon" aria-hidden="true"><use href="#icon-pin"/></svg></template>
+  <template id="face-icon">
+    <svg class="face-icon" role="img" aria-label="Face sign-in available"><use href="#icon-face"/></svg>
+  </template>
 </body>
 </html>

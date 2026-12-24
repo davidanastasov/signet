@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,6 +68,10 @@ func runHost(t *testing.T, d *deployment, pinentry, msg string, choose ...func(q
 			t.Fatal(err)
 		}
 
+		if string(answer) == `{"close":true}` {
+			continue
+		}
+
 		if !bytes.HasPrefix(answer, []byte(`{"choose":`)) && !bytes.HasPrefix(answer, []byte(`{"related":`)) &&
 			!bytes.HasPrefix(answer, []byte(`{"offer":`)) {
 			_ = in.Close()
@@ -77,7 +82,10 @@ func runHost(t *testing.T, d *deployment, pinentry, msg string, choose ...func(q
 			t.Fatalf("unexpected question %s", answer)
 		}
 
-		send(choose[0](answer))
+		if reply := choose[0](answer); reply != "" { // "" lets a face check run
+			send(reply)
+		}
+
 		choose = choose[1:]
 	}
 }
@@ -462,5 +470,114 @@ func TestHostInvalidLock(t *testing.T) {
 
 	if dialogs, _ := os.ReadFile(log); bytes.Contains(dialogs, []byte("GETPIN")) {
 		t.Errorf("a PIN dialog was shown:\n%s", dialogs)
+	}
+}
+
+// deployFace turns convenience on and makes one passkey per name: "PIN or face"
+// for those that start with "face".
+func deployFace(t *testing.T, names ...string) *deployment {
+	t.Helper()
+	d := deploy(t)
+	if err := d.client.SetConvenience(t.Context(), true, pin); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range names {
+		req := makeRequest()
+		req["userId"], req["userName"], req["convenience"] = []byte("id-"+name), name, strings.HasPrefix(name, "face")
+		if err := d.call("MakeCredential", new(map[string]dbus.Variant), []any{req}, pin); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return d
+}
+
+// Which question the host asks, and whether the face or the PIN signs.
+func TestHostFace(t *testing.T) {
+	const checking = `"checking":true`
+	for _, c := range []struct {
+		name     string
+		accounts []string
+		face     string
+		reply    string // to the question, if there is one
+		question string // part of it
+		pins     int    // PIN dialogs
+		wantUser string // "" for refused
+	}{
+		{"one account", []string{"face-1"}, fakes.FacePasses, "", checking, 0, "id-face-1"},
+		{"one account, face fails", []string{"face-1"}, fakes.FaceFails, "", checking, 1, "id-face-1"},
+		{"one account, asks for the PIN", []string{"face-1"}, fakes.FaceHangs, `{"choice":0,"method":"pin"}`, checking, 1, "id-face-1"},
+		{"one account, closes the window", []string{"face-1"}, fakes.FaceHangs, `{"choice":null}`, checking, 0, ""},
+		{"one PIN-only account", []string{"pin-1"}, fakes.FacePasses, "", "", 1, "id-pin-1"},
+		{"two accounts, face", []string{"pin-1", "face-2"}, fakes.FacePasses, `{"choice":1,"method":"biometric"}`, `"biometric":true}]`, 0, "id-face-2"},
+		{"two accounts, PIN", []string{"pin-1", "face-2"}, fakes.FacePasses, `{"choice":1,"method":"pin"}`, `"biometric":true}]`, 1, "id-face-2"},
+		{"face for a PIN-only account", []string{"pin-1", "face-2"}, fakes.FacePasses, `{"choice":0,"method":"biometric"}`, "", 0, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := deployFace(t, c.accounts...)
+			d.auth.SetFace(c.face)
+			program, log := fakes.Pinentry(t, t.TempDir(), pin)
+			asked := false
+			var questions []func([]byte) string
+			if c.question != "" || c.reply != "" {
+				questions = append(questions, func(q []byte) string {
+					asked = true
+					if !bytes.Contains(q, []byte(c.question)) {
+						t.Errorf("question %s lacks %s", q, c.question)
+					}
+
+					return c.reply
+				})
+			}
+
+			answer := runHost(t, d, program, getRequest, questions...)
+			if asked != (len(questions) > 0) {
+				t.Error("the window was not opened")
+			}
+
+			var rsp struct {
+				Result struct {
+					Response struct{ UserHandle string } `json:"response"`
+				} `json:"result"`
+			}
+			if err := json.Unmarshal(answer, &rsp); err != nil {
+				t.Fatal(err)
+			}
+
+			if user, _ := base64.RawURLEncoding.DecodeString(rsp.Result.Response.UserHandle); string(user) != c.wantUser {
+				t.Errorf("signed in as %q, want %q: %s", user, c.wantUser, answer)
+			}
+
+			if dialogs, _ := os.ReadFile(log); bytes.Count(dialogs, []byte("GETPIN")) != c.pins {
+				t.Errorf("want %d PIN dialogs:\n%s", c.pins, dialogs)
+			}
+		})
+	}
+}
+
+// While convenience is on, a registration asks how the passkey may be used,
+// and then takes the PIN either way.
+func TestHostCreateAsksKind(t *testing.T) {
+	const create = `{"command":"create","origin":"https://` + rpID + `","options":{"challenge":"AAAA","rp":{"id":"` + rpID + `"},` +
+		`"user":{"id":"AQ","name":"alice"},"pubKeyCredParams":[{"type":"public-key","alg":-7}]}}`
+	for method, convenient := range map[string]bool{"pin": false, "biometric": true} {
+		d := deployFace(t)
+		program, log := fakes.Pinentry(t, t.TempDir(), pin)
+		runHost(t, d, program, create, func(q []byte) string {
+			if !bytes.Contains(q, []byte(`"create":true`)) {
+				t.Errorf("question %s", q)
+			}
+
+			return `{"choice":0,"method":"` + method + `"}`
+		})
+		list, err := d.client.List(t.Context())
+		if err != nil || len(list) != 1 || list[0].Convenience != convenient {
+			t.Errorf("%s: %+v, %v", method, list, err)
+		}
+
+		if dialogs, _ := os.ReadFile(log); bytes.Count(dialogs, []byte("GETPIN")) != 1 {
+			t.Errorf("%s: want one PIN dialog:\n%s", method, dialogs)
+		}
 	}
 }

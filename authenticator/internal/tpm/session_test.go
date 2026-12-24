@@ -27,7 +27,7 @@ func TestPINProofIsSingleUse(t *testing.T) {
 	}
 
 	var rp [32]byte
-	key, _, err := dev.NewKey(pin, rp)
+	key, _, err := dev.NewKey(pin, rp, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestAttackDirectTPM(t *testing.T) {
 	}
 
 	var rp [32]byte
-	key, _, err := dev.NewKey(pin, rp)
+	key, _, err := dev.NewKey(pin, rp, false)
 	if err != nil {
 		t.Fatal(err)
 	}
