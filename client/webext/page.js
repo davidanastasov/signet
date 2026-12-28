@@ -171,8 +171,11 @@
       return await new Promise((resolve, reject) => {
         // First, and not left to the other two: LastPass answers an abort with null, and our offer may be gone by then.
         options.signal?.addEventListener("abort", () => reject(options.signal.reason), { signal: done.signal });
-        nativeGet({ ...options, signal }).then(resolve, reject);
-        const offer = () => ask("conditional", message, signal).then((answer) => resolve(toCredential(answer.result)), () => {});
+        // A browser without related origins refuses an RP ID that we may accept: the page hears of it only if we refuse too.
+        const refused = new Promise((tell) =>
+          nativeGet({ ...options, signal }).then(resolve, (e) => (e.name === "SecurityError" ? tell(e) : reject(e))));
+        const offer = () => ask("conditional", message, signal)
+          .then(({ result }) => (result ? resolve(toCredential(result)) : refused.then(reject)), () => {});
         offer();
         // Leaving the page withdrew the offer, but going back can show the same page again, still waiting.
         window.addEventListener("pageshow", (event) => event.persisted && offer(), { signal: done.signal });
@@ -215,6 +218,7 @@
       const c = { ...(await nativeCapabilities()) };
       c.userVerifyingPlatformAuthenticator = ours;
       c.passkeyPlatformAuthenticator ||= ours;
+      c.relatedOrigins ||= ours;
       return c;
     };
   }

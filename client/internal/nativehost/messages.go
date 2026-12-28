@@ -42,17 +42,23 @@ type Response struct {
 	Error  *Error `json:"error,omitempty"`
 }
 
-// Question asks the extension something before the answer: which account to use.
-// Offer is Choose for a conditional request: it waits until the user opens it, and can
-// be answered again. One field is set.
+// Question asks the extension something before the answer: which account to use,
+// or which origins an RP ID lists as related. Offer is Choose for a conditional
+// request: it waits until the user opens it, and can be answered again. One field is set.
 type Question struct {
-	Choose *ChooseRequest `json:"choose,omitempty"`
-	Offer  *ChooseRequest `json:"offer,omitempty"`
+	Choose  *ChooseRequest  `json:"choose,omitempty"`
+	Related *RelatedRequest `json:"related,omitempty"`
+	Offer   *ChooseRequest  `json:"offer,omitempty"`
+}
+
+type RelatedRequest struct {
+	RPID string `json:"rpId"`
 }
 
 type ChooseRequest struct {
 	RPID     string          `json:"rpId"`
 	RPName   string          `json:"rpName,omitempty"`
+	Site     string          `json:"site,omitempty"` // the page's, if it is only related to the RP ID
 	Accounts []ChooseAccount `json:"accounts"`
 }
 
@@ -61,9 +67,11 @@ type ChooseAccount struct {
 	DisplayName string `json:"displayName"`
 }
 
-// Answer is an index into Accounts, or null when the user closed the chooser.
+// Answer replies to a Question. Choice is an index into Accounts, or null when the
+// user closed the chooser. Origins is null when there is no usable list.
 type Answer struct {
-	Choice *int `json:"choice"`
+	Choice  *int     `json:"choice"`
+	Origins []string `json:"origins"`
 }
 
 // Error is shown to the page as a DOMException, unless Fallback is set: then the

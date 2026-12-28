@@ -26,11 +26,14 @@ if (location.hash.startsWith("#panel-")) {
   document.getElementById("cancel").hidden = true;
 }
 
-port.onMessage.addListener(({ rpId, rpName, accounts }) => {
+port.onMessage.addListener(({ rpId, rpName, site, accounts }) => {
   document.documentElement.classList.remove("loading");
   document.getElementById("rp-name").textContent = rpName || rpId;
   // The RP ID is what the browser checked; the name is only what the site says.
   document.getElementById("rp-id").textContent = rpName ? `(${rpId})` : "";
+  const requester = document.getElementById("requester");
+  requester.hidden = !site;
+  requester.textContent = `Requested by ${site}`;
 
   const list = document.getElementById("accounts");
   accounts.forEach(({ userName, displayName }, i) => {

@@ -31,8 +31,8 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   answers("CANCEL");
   assert.equal((await attempt("register()")).exception, "NotAllowedError");
   console.log(`${name}: ok: cancel with attachment "platform"`);
-  // The browser's own WebAuthn refuses, each with its own error. It may look for related origins at the RP ID: a local name
-  // keeps that off the network.
+  // The browser's own WebAuthn refuses, each with its own error. It and the extension look for related origins at the RP ID:
+  // a local name keeps that off the network.
   const beforeOther = daemon.log.length;
   const other = await attempt("navigator.credentials.get({publicKey: {challenge: new Uint8Array(32), rpId: 'other.localhost'}})");
   assert.match(other.exception, /^(SecurityError|NotAllowedError)$/);
@@ -43,7 +43,7 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   const forged = await attempt(`new Promise((resolve) => {
     const id = "forged";
     addEventListener("message", (e) => e.data.signet === "response" && e.data.id === id && resolve(e.data.answer.error.name));
-    postMessage({signet: "request", id, command: "get", origin: "https://example.com", options: {challenge: "AAAA", rpId: "example.com"}});
+    postMessage({signet: "request", id, command: "get", origin: "https://other.localhost", options: {challenge: "AAAA", rpId: "other.localhost"}});
   })`);
   assert.equal(forged, "SecurityError");
   console.log(`${name}: ok: forged origin refused`);

@@ -15,21 +15,33 @@ const SECURE_CONTEXT_HTTP = /^http:\/\/(localhost|[^/]+\.localhost)(:\d+)?$/;
 // also covers requests from extensions, so a test request would not show it.
 const pages = new Map(); // tab id -> { origin, trusted }
 
+async function certificateTrusted(requestId) {
+  try {
+    const info = await api.webRequest.getSecurityInfo(requestId, {});
+    return info.state === "secure" && !info.overridableErrorCategory &&
+      !info.isUntrusted && !info.isDomainMismatch && !info.isNotValidAtThisTime;
+  } catch {
+    return false;
+  }
+}
+
 if (api.webRequest?.getSecurityInfo) {
   api.webRequest.onHeadersReceived.addListener(
     async (details) => {
-      let trusted = false;
-      try {
-        const info = await api.webRequest.getSecurityInfo(details.requestId, {});
-        trusted = info.state === "secure" && !info.overridableErrorCategory &&
-          !info.isUntrusted && !info.isDomainMismatch && !info.isNotValidAtThisTime;
-      } catch {
-        // not trusted
-      }
+      const trusted = await certificateTrusted(details.requestId);
       pages.set(details.tabId, { origin: new URL(details.url).origin, trusted });
       return {};
     },
     { urls: ["https://*/*"], types: ["main_frame"] },
+    ["blocking"],
+  );
+  // The extension's own request for a list of related origins (below).
+  api.webRequest.onHeadersReceived.addListener(
+    async (details) => {
+      if (!details.originUrl?.startsWith(api.runtime.getURL(""))) return {}; // a page's request
+      return { cancel: !(await certificateTrusted(details.requestId)) };
+    },
+    { urls: ["https://*/.well-known/webauthn"], types: ["xmlhttprequest"] },
     ["blocking"],
   );
   api.tabs.onRemoved.addListener((tab) => pages.delete(tab));
@@ -51,6 +63,40 @@ async function connectionTrusted(origin, tabId) {
     return true;
   } catch {
     return false;
+  }
+}
+
+// --- Related origins ---
+//
+// The list an RP ID publishes of other origins that may use it (WebAuthn Level 3,
+// 5.11), or null. The native host asks for it and decides; this only fetches.
+const MAX_LIST = 256 * 1024;
+
+async function relatedOrigins(rpId) {
+  try {
+    const response = await fetch(`https://${rpId}/.well-known/webauthn`, {
+      credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store", signal: AbortSignal.timeout(3000),
+      redirect: "error", // shortcut: no redirects, as fetch cannot show that every hop was HTTPS; revisit if a site needs one
+    });
+    const type = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
+    if (response.status !== 200 || type !== "application/json") return null;
+    const decoder = new TextDecoder();
+    let text = "", size = 0;
+    const reader = response.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > MAX_LIST) {
+        reader.cancel().catch(() => {});
+        return null;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    const { origins } = JSON.parse(text + decoder.decode());
+    return Array.isArray(origins) && origins.every((o) => typeof o === "string") ? origins : null;
+  } catch {
+    return null;
   }
 }
 
@@ -130,7 +176,7 @@ function openChooser(question, tab, reply) {
     port.onDisconnect.addListener(() => choose(null));
   });
   // Tall enough for the accounts, up to a point; the list scrolls beyond it.
-  const width = 410, height = Math.min(660, 274 + 78 * question.accounts.length);
+  const width = 410, height = Math.min(660, 274 + (question.site ? 40 : 0) + 78 * question.accounts.length);
   api.windows.get(tab.windowId)
     .then((w) => ({ left: Math.round(w.left + (w.width - width) / 2), top: Math.round(w.top + (w.height - height) / 3) }))
     .catch(() => ({}))
@@ -195,7 +241,12 @@ api.runtime.onConnect.addListener((page) => {
     if (gone) return;
     host = api.runtime.connectNative("com.davidanastasov.signet");
     let answered = false;
-    host.onMessage.addListener((answer) => {
+    host.onMessage.addListener(async (answer) => {
+      if (answer.related) {
+        const origins = await relatedOrigins(answer.related.rpId);
+        if (!gone && !answered) host.postMessage({ origins });
+        return;
+      }
       if (answer.offer) {
         withdrawOffer = showOffer(sender.tab.id, answer.offer, request.dark, (choice) => {
           dialogs.get(sender.tab.id)?.(); // one dialog per page
@@ -217,10 +268,13 @@ api.runtime.onConnect.addListener((page) => {
       closeChooser();
       withdrawOffer();
       const error = api.runtime.lastError ?? host.error;
-      if (!answered) fail("NotAllowedError", `The passkey host stopped. ${error?.message ?? ""}`, true);
+      if (answered) return;
+      answered = true;
+      fail("NotAllowedError", `The passkey host stopped. ${error?.message ?? ""}`, true);
     });
     if (asksUser && request.command !== "conditional") {
       cancel = () => {
+        answered = true;
         closeChooser();
         host.disconnect();
         fail("AbortError", "A newer request replaced this one.", false);

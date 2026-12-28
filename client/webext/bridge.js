@@ -18,7 +18,8 @@ window.addEventListener("message", (event) => {
     if (!ports.delete(id)) return; // answered or cancelled already
     port?.disconnect();
     // A conditional request is answered only with a passkey: a refusal would tell the page that there is none here.
-    if (command === "conditional" && !answer.result) return;
+    // A SecurityError only says that the page may not use this RP ID.
+    if (command === "conditional" && !answer.result && answer.error.name !== "SecurityError") return;
     window.postMessage({ signet: "response", id, answer }, window.origin);
   };
   const unavailable = { error: { name: "NotAllowedError", message: "The passkey service is not available.", fallback: true } };

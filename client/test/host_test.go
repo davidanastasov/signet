@@ -67,7 +67,8 @@ func runHost(t *testing.T, d *deployment, pinentry, msg string, choose ...func(q
 			t.Fatal(err)
 		}
 
-		if !bytes.HasPrefix(answer, []byte(`{"choose":`)) && !bytes.HasPrefix(answer, []byte(`{"offer":`)) {
+		if !bytes.HasPrefix(answer, []byte(`{"choose":`)) && !bytes.HasPrefix(answer, []byte(`{"related":`)) &&
+			!bytes.HasPrefix(answer, []byte(`{"offer":`)) {
 			_ = in.Close()
 			return answer
 		}
@@ -203,6 +204,84 @@ func TestHostWithoutDialog(t *testing.T) {
 		answer := out.Bytes()[4:] // after the length
 		if want := `{"error":{"name":"NotAllowedError"`; !bytes.HasPrefix(answer, []byte(want)) || !bytes.HasSuffix(answer, []byte(`"fallback":true}}`)) {
 			t.Errorf("%s: host answered %s, want NotAllowedError and a fallback", command, answer)
+		}
+	}
+}
+
+// A page of another site may use the RP ID only if the RP ID's list names it. The
+// chooser and the PIN dialog then name both, and the client data the page.
+func TestHostRelatedOrigin(t *testing.T) {
+	const page = "https://shop.test"
+	getRelated := `{"command":"get","origin":"` + page + `","options":{"challenge":"AAAA","rpId":"` + rpID + `"}}`
+	createRelated := `{"command":"create","origin":"` + page + `","options":{"challenge":"AAAA","rp":{"id":"` + rpID + `"},` +
+		`"user":{"id":"AQ","name":"dave"},"pubKeyCredParams":[{"type":"public-key","alg":-7}]}}`
+	d := deploy(t)
+	registerAccounts(t, d)
+	list := func(reply string) func([]byte) string {
+		return func(question []byte) string {
+			if want := `{"related":{"rpId":"` + rpID + `"}}`; string(question) != want {
+				t.Errorf("question %s, want %s", question, want)
+			}
+
+			return reply
+		}
+	}
+	pick := func(question []byte) string {
+		if want := `"site":"shop.test"`; !bytes.Contains(question, []byte(want)) {
+			t.Errorf("question %s does not have %s", question, want)
+		}
+
+		return `{"choice":0}`
+	}
+	type response struct {
+		Result struct {
+			Response struct {
+				ClientData string `json:"clientDataJSON"`
+			} `json:"response"`
+		} `json:"result"`
+		Error *struct {
+			Name     string `json:"name"`
+			Fallback bool   `json:"fallback"`
+		} `json:"error"`
+	}
+
+	listed := list(`{"origins":["https://other.test","` + page + `"]}`)
+	for _, c := range []struct {
+		msg, dialog string
+		replies     []func([]byte) string
+	}{
+		{getRelated, "Sign in to " + rpID + "%0ARequested by shop.test%0AAccount: alice\n", []func([]byte) string{listed, pick}},
+		{createRelated, "Create a passkey for " + rpID + "%0ARequested by shop.test%0AAccount: dave\n", []func([]byte) string{listed}},
+	} {
+		program, log := fakes.Pinentry(t, t.TempDir(), pin)
+		answer := runHost(t, d, program, c.msg, c.replies...)
+		var rsp response
+		if err := json.Unmarshal(answer, &rsp); err != nil || rsp.Error != nil {
+			t.Fatalf("host answered %s (%v)", answer, err)
+		}
+
+		clientData, err := base64.RawURLEncoding.DecodeString(rsp.Result.Response.ClientData)
+		if err != nil || !bytes.Contains(clientData, []byte(`"origin":"`+page+`"`)) {
+			t.Errorf("client data %s (%v) does not name the page", clientData, err)
+		}
+
+		if dialogs, _ := os.ReadFile(log); !bytes.Contains(dialogs, []byte(c.dialog)) {
+			t.Errorf("no dialog with %q:\n%s", c.dialog, dialogs)
+		}
+	}
+
+	for _, msg := range []string{getRelated, createRelated} {
+		for _, reply := range []string{`{"origins":["https://other.test"]}`, `{"origins":[]}`, `{"origins":null}`, `{"origins":"` + page + `"}`, `{}`} {
+			program, log := fakes.Pinentry(t, t.TempDir(), pin)
+			answer := runHost(t, d, program, msg, list(reply))
+			var rsp response
+			if err := json.Unmarshal(answer, &rsp); err != nil || rsp.Error == nil || rsp.Error.Name != "SecurityError" || !rsp.Error.Fallback {
+				t.Errorf("%s: host answered %s (%v), want SecurityError and a fallback", reply, answer, err)
+			}
+
+			if dialogs, _ := os.ReadFile(log); bytes.Contains(dialogs, []byte("GETPIN")) {
+				t.Errorf("%s: a PIN dialog was shown:\n%s", reply, dialogs)
+			}
 		}
 	}
 }

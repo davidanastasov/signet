@@ -31,7 +31,7 @@ func toError(err error) *Error {
 	switch {
 	case errors.Is(err, errType):
 		return &Error{Name: "TypeError", Message: err.Error()}
-	// The browser may know more: a site can list related origins for its RP ID.
+	// The browser may know more, such as a list of related origins we could not fetch.
 	case errors.Is(err, errSecurity):
 		return &Error{Name: "SecurityError", Message: err.Error(), Fallback: true}
 	// Cancelling is how the user says "use something else".
