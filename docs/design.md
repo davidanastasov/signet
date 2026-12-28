@@ -319,6 +319,18 @@ passkeys on the extension's toolbar button.
 - Rejected: a list drawn under the field (more code inside a page that may cover or move it), and the chooser window on a
   click in the field (it would also appear to people who want to type a password).
 
+Other extensions. Password managers such as LastPass replace `navigator.credentials` too. Whichever script runs last is
+asked first, and holds the request while it offers a passkey of its own.
+
+- Chrome and Brave run the scripts of extensions in the order of their IDs, whatever the order of installation (measured
+  with six extensions in Chrome 159 and Brave 159; not a documented promise). Signet's ID comes from the key in its
+  manifest, chosen so that the ID starts with `pp`: it runs last and is asked first. LastPass's starts with `hdok`.
+- Firefox's order follows neither the ID, the installation nor the internal UUID in a way we can use, so there a password
+  manager may be asked first.
+- Signet first, then the rest: without a passkey, or after a cancel, the request goes to the password manager, then to the
+  browser with its phones and security keys. This also holds for `authenticatorAttachment: "platform"`, as long as another
+  extension is next. Autofill requests go to both at once (`manager.mjs`).
+
 Untrusted certificates. The browser's own WebAuthn refuses pages whose certificate warning the user clicked through.
 Replacing `navigator.credentials` removes that check, so the extension redoes it before every request that asks the
 user, and otherwise hands the request back to the browser.

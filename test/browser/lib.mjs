@@ -16,6 +16,7 @@ export const root = new URL("../..", import.meta.url).pathname;
 export const pin = "browser-test-pin";
 export const children = [];
 export const trustedKeys = []; // public key hashes of test certificates that Brave accepts as trusted
+export const otherExtensions = []; // folders of extensions that Brave loads next to ours
 export const start = (cmd, args, options = {}) => {
   const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], ...options });
   child.log = "";
@@ -158,7 +159,7 @@ async function brave(home, env) {
       buffer = parts.pop();
       parts.forEach(fn);
     }));
-  await send("Extensions.loadUnpacked", { path: join(root, "client/build/webext/chromium") });
+  for (const path of [join(root, "client/build/webext/chromium"), ...otherExtensions]) await send("Extensions.loadUnpacked", { path });
   await sleep(500);
   const { targetId } = await send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });

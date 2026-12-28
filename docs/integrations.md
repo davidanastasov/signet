@@ -38,7 +38,7 @@ shows one dialog; so does picking an account from an autofill offer. Other exten
 Fallback: the host marks errors where another authenticator may help: service not running, no PIN set, blocked, PIN
 lock no longer valid, no matching passkey, algorithm not supported, RP ID not allowed for the origin, user cancelled.
 `page.js` then calls the browser's original function. If the page asked for `authenticatorAttachment: "platform"`, the
-error is thrown instead.
+error is thrown instead, unless another extension is next in line (design.md, "Other extensions").
 Conditional requests (autofill) go to the browser and are also offered on the extension's toolbar button (design.md, "Autofill"); conditional
 `create` and `cross-platform` requests always go to the browser, and so do requests whose first hint is
 `security-key` or `hybrid`, unless the attachment is `platform`. Before any dialog, the host compares the site's
@@ -50,7 +50,7 @@ activation may have expired in Firefox.
 | | Chromium family (Chrome, Chromium, Brave) | Firefox |
 | --- | --- | --- |
 | Manifest | `manifest.chromium.json`, service worker, minimum version 116 | `manifest.firefox.json`, background script, minimum version 128 |
-| Extension identity | Fixed key in the manifest, so a fixed ID that `allowed_origins` of the host manifest names. | `signet@davidanastasov.com`, named in `allowed_extensions` |
+| Extension identity | Fixed key in the manifest, so a fixed ID that `allowed_origins` of the host manifest names. The ID starts with `pp` on purpose (design.md, "Other extensions") | `signet@davidanastasov.com`, named in `allowed_extensions` |
 | Trusted connection check | A request from the extension to the origin fails on an untrusted certificate; needs host permission for `https://*/*` | `webRequest.getSecurityInfo` on the page's own response; needs `webRequest`, `webRequestBlocking` and host permission for `https://*/*` |
 | Host manifest location | `~/.config/<browser>/NativeMessagingHosts/` | `~/.mozilla/native-messaging-hosts/` |
 

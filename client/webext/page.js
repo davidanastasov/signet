@@ -7,6 +7,8 @@
 
   const nativeCreate = navigator.credentials.create.bind(navigator.credentials);
   const nativeGet = navigator.credentials.get.bind(navigator.credentials);
+  // "Native" is the next in line: a password manager's own replacement, if one was here first, and then the browser.
+  const managerNext = !Function.prototype.toString.call(navigator.credentials.create).includes("[native code]");
 
   const encode = (source) => {
     const bytes = ArrayBuffer.isView(source)
@@ -191,7 +193,7 @@
     if (!options?.publicKey || options.mediation === "conditional" || other) {
       return nativeCreate(options);
     }
-    return run("create", options, createOptions, nativeCreate, wanted === "platform");
+    return run("create", options, createOptions, nativeCreate, wanted === "platform" && !managerNext);
   };
 
   navigator.credentials.get = function get(options) {
