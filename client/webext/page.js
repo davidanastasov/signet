@@ -32,14 +32,19 @@
   // The ceremony that may show a dialog: a newer one cancels it. Wrappers such as
   // LastPass's replay old calls together with the new one, oldest first.
   let current;
+  let offered; // the conditional request, which only shows a badge; any newer request cancels it
 
   function ask(command, options, signal) {
     return new Promise((resolve, reject) => {
       const id = crypto.randomUUID();
       const post = (type, extra) => window.postMessage({ signet: type, id, ...extra }, window.origin);
+      const release = () => {
+        if (current === stop) current = undefined;
+        if (offered === stop) offered = undefined;
+      };
       const stop = (reason) => {
         signal?.removeEventListener("abort", abort);
-        if (current === stop) current = undefined;
+        release();
         waiting.delete(id);
         post("cancel");
         reject(reason);
@@ -48,12 +53,18 @@
       if (signal?.aborted) return abort();
       signal?.addEventListener("abort", abort, { once: true });
       if (command !== "info") {
-        current?.(new DOMException("A newer request replaced this one.", "AbortError"));
-        current = stop;
+        const replaced = new DOMException("A newer request replaced this one.", "AbortError");
+        offered?.(replaced);
+        if (command === "conditional") {
+          offered = stop;
+        } else {
+          current?.(replaced);
+          current = stop;
+        }
       }
       waiting.set(id, (answer) => {
         signal?.removeEventListener("abort", abort);
-        if (current === stop) current = undefined;
+        release();
         resolve(answer);
       });
       post("request", { command, options });
@@ -142,6 +153,33 @@
     throw toException(answer.error);
   }
 
+  // Autofill: the browser offers its passkeys in its own list, and the extension
+  // offers ours on its toolbar button. The first one used wins and ends the other.
+  async function conditional(options) {
+    let message;
+    try {
+      message = getOptions(options.publicKey);
+    } catch {
+      return nativeGet(options); // let the browser report what is wrong
+    }
+    const done = new AbortController();
+    const signal = AbortSignal.any([done.signal, ...(options.signal ? [options.signal] : [])]);
+    signal.throwIfAborted();
+    try {
+      return await new Promise((resolve, reject) => {
+        // First, and not left to the other two: LastPass answers an abort with null, and our offer may be gone by then.
+        options.signal?.addEventListener("abort", () => reject(options.signal.reason), { signal: done.signal });
+        nativeGet({ ...options, signal }).then(resolve, reject);
+        const offer = () => ask("conditional", message, signal).then((answer) => resolve(toCredential(answer.result)), () => {});
+        offer();
+        // Leaving the page withdrew the offer, but going back can show the same page again, still waiting.
+        window.addEventListener("pageshow", (event) => event.persisted && offer(), { signal: done.signal });
+      });
+    } finally {
+      done.abort();
+    }
+  }
+
   // A first hint of "security-key" or "hybrid" means the site expects the
   // browser's security key or phone dialog. Hints are advice; an explicit
   // authenticatorAttachment of "platform" still wins.
@@ -157,8 +195,8 @@
   };
 
   navigator.credentials.get = function get(options) {
-    // Conditional requests ask for autofill, which an extension cannot offer.
-    if (!options?.publicKey || options.mediation === "conditional" || prefersOther(options)) return nativeGet(options);
+    if (!options?.publicKey || prefersOther(options)) return nativeGet(options);
+    if (options.mediation === "conditional") return conditional(options);
     return run("get", options, getOptions, nativeGet, false);
   };
 

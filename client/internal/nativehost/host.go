@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -58,53 +59,71 @@ func (h *Host) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			}
 		}
 	}()
-	choose := func(ctx context.Context, q ChooseRequest) (int, error) {
-		if err := writeMessage(out, Question{Choose: &q}); err != nil {
-			return 0, err
-		}
-
-		select {
-		case m := <-replies:
-			var a Answer
-			if err := json.Unmarshal(m, &a); err != nil {
-				return 0, fmt.Errorf("%w: %w", errType, err)
-			}
-
-			if a.Choice == nil {
-				return 0, prompt.ErrCancelled
-			}
-
-			if *a.Choice < 0 || *a.Choice >= len(q.Accounts) {
-				return 0, fmt.Errorf("%w: no account %d", errType, *a.Choice)
-			}
-
-			return *a.Choice, nil
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		}
-	}
+	ext := extension{out: out, replies: replies}
 
 	var req Request
 	var rsp Response
 	if err := json.Unmarshal(msg, &req); err != nil {
 		rsp.Error = toError(fmt.Errorf("%w: %w", errType, err))
-	} else if rsp.Result, err = h.handle(ctx, req, choose); err != nil {
+	} else if rsp.Result, err = h.handle(ctx, req, ext); err != nil {
 		rsp.Error = toError(err)
 	}
 
 	return writeMessage(out, rsp)
 }
 
-type chooser func(context.Context, ChooseRequest) (int, error)
+// extension is the other end of the port, for questions before the answer.
+type extension struct {
+	out     io.Writer
+	replies <-chan []byte
+}
 
-func (h *Host) handle(ctx context.Context, req Request, choose chooser) (any, error) {
+func (e extension) ask(ctx context.Context, q Question) (Answer, error) {
+	if err := writeMessage(e.out, q); err != nil {
+		return Answer{}, err
+	}
+
+	return e.answer(ctx)
+}
+
+func (e extension) answer(ctx context.Context) (a Answer, err error) {
+	select {
+	case m := <-e.replies:
+		if err := json.Unmarshal(m, &a); err != nil {
+			return a, fmt.Errorf("%w: %w", errType, err)
+		}
+
+		return a, nil
+	case <-ctx.Done():
+		return a, ctx.Err()
+	}
+}
+
+// account returns the answer's index into n accounts. It takes the results of ask or answer.
+func account(n int, a Answer, err error) (int, error) {
+	if err != nil {
+		return 0, err
+	}
+
+	if a.Choice == nil {
+		return 0, prompt.ErrCancelled
+	}
+
+	if *a.Choice < 0 || *a.Choice >= n {
+		return 0, fmt.Errorf("%w: no account %d", errType, *a.Choice)
+	}
+
+	return *a.Choice, nil
+}
+
+func (h *Host) handle(ctx context.Context, req Request, ext extension) (any, error) {
 	switch req.Command {
 	case "info":
 		return h.info(ctx)
 	case "create":
 		return h.create(ctx, req)
-	case "get":
-		return h.get(ctx, req, choose)
+	case "get", "conditional":
+		return h.get(ctx, req, ext)
 	}
 
 	return nil, fmt.Errorf("%w: unknown command", errType)
@@ -223,7 +242,7 @@ func (h *Host) create(ctx context.Context, req Request) (any, error) {
 	return cred, nil
 }
 
-func (h *Host) get(ctx context.Context, req Request, choose chooser) (any, error) {
+func (h *Host) get(ctx context.Context, req Request, ext extension) (any, error) {
 	var opt getOptions
 	if err := json.Unmarshal(req.Options, &opt); err != nil {
 		return nil, fmt.Errorf("%w: %w", errType, err)
@@ -245,7 +264,6 @@ func (h *Host) get(ctx context.Context, req Request, choose chooser) (any, error
 	}
 
 	clientData := encodeClientData("webauthn.get", opt.Challenge, req.Origin)
-	hash := sha256.Sum256(clientData)
 
 	c, err := h.client()
 	if err != nil {
@@ -262,22 +280,77 @@ func (h *Host) get(ctx context.Context, req Request, choose chooser) (any, error
 		return nil, errNoCredentials
 	}
 
+	// Before any question: nobody should pick an account for a PIN dialog that cannot open.
 	dialogs, err := h.dialogs()
 	if err != nil {
 		return nil, err
 	}
 
+	accounts := chooseRequest(rpID, found)
+	sign := func(ctx context.Context, choice int) (any, error) {
+		return h.sign(ctx, c, dialogs, rpID, found[choice], clientData)
+	}
+	if req.Command == "conditional" {
+		return offer(ctx, ext, accounts, sign)
+	}
+
 	choice := 0
 	if len(found) > 1 {
-		if choice, err = choose(ctx, chooseRequest(rpID, found)); err != nil {
+		a, err := ext.ask(ctx, Question{Choose: &accounts})
+		if choice, err = account(len(found), a, err); err != nil {
 			return nil, err
 		}
 	}
 
-	request := dbusapi.GetAssertionRequest{RPID: rpID, ClientDataHash: hash[:], CredentialID: found[choice].CredentialID}
+	return sign(ctx, choice)
+}
+
+// offer shows nothing until the user picks an account. The offer stands until a
+// sign-in succeeds: after a cancel or wrong PINs the user can pick again, and a pick
+// while the PIN dialog is open replaces it.
+func offer(ctx context.Context, ext extension, q ChooseRequest, sign func(context.Context, int) (any, error)) (any, error) {
+	n := len(q.Accounts)
+	a, err := ext.ask(ctx, Question{Offer: &q})
+	choice, err := account(n, a, err)
+	for err == nil {
+		signing, stop := context.WithCancel(ctx)
+		next, nextErr := 0, error(nil)
+		listened := make(chan struct{})
+		go func() {
+			defer close(listened)
+			defer stop()
+			a, err := ext.answer(signing)
+			next, nextErr = account(n, a, err)
+		}()
+		cred, signErr := sign(signing, choice)
+		stop()
+		<-listened
+		if signErr == nil {
+			return cred, nil
+		}
+
+		var wrong dbusapi.WrongPIN
+		switch {
+		case nextErr == nil:
+			choice = next
+		case errors.Is(signErr, prompt.ErrCancelled), errors.As(signErr, &wrong):
+			a, err = ext.answer(ctx)
+			choice, err = account(n, a, err)
+		default:
+			return nil, signErr
+		}
+	}
+
+	return nil, err
+}
+
+// sign asks for the PIN and signs with one passkey.
+func (h *Host) sign(ctx context.Context, c *dbusapi.Client, dialogs prompt.Pinentry, rpID string, account dbusapi.Account, clientData []byte) (any, error) {
+	hash := sha256.Sum256(clientData)
+	request := dbusapi.GetAssertionRequest{RPID: rpID, ClientDataHash: hash[:], CredentialID: account.CredentialID}
 	var got *dbusapi.Assertion
-	ceremony := prompt.Ceremony{RPID: rpID, Account: found[choice].Name}
-	err = prompt.Verify(ctx, dialogs, ceremony, func(pin string) (err error) {
+	ceremony := prompt.Ceremony{RPID: rpID, Account: account.Name}
+	err := prompt.Verify(ctx, dialogs, ceremony, func(pin string) (err error) {
 		got, err = c.GetAssertion(ctx, request, pin)
 		return err
 	})

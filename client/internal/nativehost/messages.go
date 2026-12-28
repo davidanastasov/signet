@@ -31,7 +31,7 @@ func (b *b64) UnmarshalJSON(data []byte) error {
 // Request is a message from the extension. Origin is set by the extension's
 // background script from what the browser reports, never by the page.
 type Request struct {
-	Command string          `json:"command"` // create, get or info
+	Command string          `json:"command"` // create, get, conditional (a get for autofill) or info
 	Origin  string          `json:"origin"`
 	Options json.RawMessage `json:"options"`
 }
@@ -43,8 +43,11 @@ type Response struct {
 }
 
 // Question asks the extension something before the answer: which account to use.
+// Offer is Choose for a conditional request: it waits until the user opens it, and can
+// be answered again. One field is set.
 type Question struct {
-	Choose *ChooseRequest `json:"choose"`
+	Choose *ChooseRequest `json:"choose,omitempty"`
+	Offer  *ChooseRequest `json:"offer,omitempty"`
 }
 
 type ChooseRequest struct {

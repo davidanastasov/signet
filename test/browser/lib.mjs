@@ -42,7 +42,9 @@ export async function until(what, check) {
   throw new Error(`timed out waiting for ${what}`);
 }
 
-// A browser is { open(url), evaluate(expression), chooser(expression), close() }.
+// A browser is { open(url), evaluate(expression), chooser(expression), button(click), close() }.
+// button returns the badge and title of the extension's toolbar button, after opening its panel if asked;
+// chooser then runs in the panel.
 // chooser runs an expression in the account chooser window once it is open.
 
 // Run in the chooser: what it shows, then a click on the account named, or a
@@ -62,6 +64,9 @@ export const pick = (name) => inChooser(`[...document.querySelectorAll(".card")]
 async function firefox(home, env) {
   const profile = join(home, "profile");
   mkdirSync(profile);
+  // Only the profile's own add-ons: over a Signet installed for the whole system, the test's copy
+  // would count as an update and get no host permissions.
+  writeFileSync(join(profile, "user.js"), 'user_pref("extensions.enabledScopes", 1);\n');
   // System access lets the test reach the extension's own pages (the account chooser).
   const child = start("firefox", ["--headless", "--no-remote", "--profile", profile, "--remote-debugging-port", "0"],
     { env: { ...env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1" } });
@@ -73,6 +78,20 @@ async function firefox(home, env) {
   await send("webExtension.install", { extensionData: { type: "path", path: join(root, "client/build/webext/firefox") } });
   const { contexts } = await send("browsingContext.getTree", {});
   const context = contexts[0].context;
+  // WebDriver does not list the toolbar button's panel, so this goes through the browser's own window.
+  const inPanel = async (expression) => {
+    const { contexts } = await send("browsingContext.getTree", { "moz:scope": "chrome" });
+    const script = `const box = new Cu.Sandbox(content, { sandboxPrototype: content });
+      sendAsyncMessage("signet-test", content.location.href.includes("/chooser.html") ? Cu.evalInSandbox(${JSON.stringify(expression)}, box) : null);`;
+    const r = await send("script.evaluate", { target: { context: contexts[0].context }, awaitPromise: true, expression: `new Promise((resolve) => {
+      const mm = document.querySelector(".webextension-popup-browser")?.messageManager;
+      if (!mm) return resolve(null);
+      setTimeout(() => resolve(null), 1000);
+      mm.addMessageListener("signet-test", function got(m) { mm.removeMessageListener("signet-test", got); resolve(m.data); });
+      mm.loadFrameScript("data:,${encodeURIComponent(script).replace(/'/g, "%27")}", false);
+    })` });
+    return r.result?.value;
+  };
   return {
     open: (url) => send("browsingContext.navigate", { context, url, wait: "complete" }),
     evaluate: async (expression) => {
@@ -85,12 +104,27 @@ async function firefox(home, env) {
       await until("the chooser", async () => {
         const { contexts } = await send("browsingContext.getTree", {});
         const chooser = contexts.find((c) => c.url.includes("/chooser.html"));
-        if (!chooser) return false;
+        if (!chooser) return typeof (shown = await inPanel(expression)) === "string";
         const r = await send("script.evaluate", { expression, target: { context: chooser.context }, awaitPromise: false }).catch(() => null);
         shown = r?.result?.value;
         return typeof shown === "string";
       });
       return JSON.parse(shown);
+    },
+    button: async (click = false) => {
+      const { contexts } = await send("browsingContext.getTree", { "moz:scope": "chrome" });
+      const r = await send("script.evaluate", { target: { context: contexts[0].context }, awaitPromise: false, expression: `(() => {
+        const id = "signet_davidanastasov_com-browser-action";
+        // As pinned by the user; it starts in the extensions menu, where only an open menu takes clicks.
+        if (CustomizableUI.getPlacementOfWidget(id)?.area !== "nav-bar") CustomizableUI.addWidgetToArea(id, "nav-bar");
+        const widget = CustomizableUI.getWidget(id).forWindow(window).node;
+        const button = widget.querySelector(".unified-extensions-item-action-button");
+        const shown = { badge: button.getAttribute("badge") ?? "", title: JSON.parse(button.dataset.l10nArgs).extensionTitle, enabled: !button.hasAttribute("disabled") };
+        if (${click}) button.doCommand();
+        return JSON.stringify(shown);
+      })()` });
+      if (r.type !== "success") throw new Error(JSON.stringify(r.exceptionDetails));
+      return JSON.parse(r.result.value);
     },
     // Clicks through a certificate warning as a user would: Advanced, then Accept the Risk.
     clickThrough: async (url) => {
@@ -143,7 +177,7 @@ async function brave(home, env) {
       let shown;
       await until("the chooser", async () => {
         const { targetInfos } = await send("Target.getTargets", {});
-        const chooser = targetInfos.find((t) => t.type === "page" && t.url.includes("/chooser.html"));
+        const chooser = targetInfos.find((t) => t.url.includes("/chooser.html"));
         if (!chooser) return false;
         const { sessionId: s } = await send("Target.attachToTarget", { targetId: chooser.targetId, flatten: true });
         const r = await send("Runtime.evaluate", { expression, returnByValue: true }, s).catch(() => null);
@@ -152,6 +186,21 @@ async function brave(home, env) {
         return typeof shown === "string";
       });
       return JSON.parse(shown);
+    },
+    button: async (click = false) => {
+      const { targetInfos } = await send("Target.getTargets", {});
+      const worker = targetInfos.find((t) => t.type === "service_worker" && t.url.endsWith("/background.js"));
+      const { sessionId: s } = await send("Target.attachToTarget", { targetId: worker.targetId, flatten: true });
+      const r = await send("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `(async () => {
+        const tab = (await chrome.tabs.query({})).reduce((a, b) => (a.id > b.id ? a : b)); // the one open() made
+        const tabId = tab.id;
+        const shown = { badge: await chrome.action.getBadgeText({ tabId }), title: await chrome.action.getTitle({ tabId }), enabled: await chrome.action.isEnabled(tabId) };
+        if (${click}) await chrome.action.openPopup({ windowId: tab.windowId });
+        return shown;
+      })()` }, s);
+      await send("Target.detachFromTarget", { sessionId: s });
+      if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
+      return r.result.value;
     },
     // Clicks through a certificate warning, through the warning page's own controller.
     clickThrough: async (url) => {

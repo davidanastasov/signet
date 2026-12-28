@@ -54,13 +54,52 @@ async function connectionTrusted(origin, tabId) {
   }
 }
 
+// --- The toolbar button ---
+//
+// A page's conditional request (autofill) with a passkey here is offered as a badge on
+// the extension's button: an extension cannot add to the browser's own autofill list.
+// The button opens the chooser as a panel, which the browser draws and only the user opens.
+const offers = new Map(); // tab id -> chooser id
+api.action.disable();
+
+// Shows the offer and calls accept with an account index on every pick. The accounts are here
+// before the user opens the panel, so it has nothing to wait for. Closing the panel
+// changes nothing. The badge has the panel's colours (chooser.css). Returns a function
+// that withdraws the offer and closes the panel.
+function showOffer(tabId, offer, dark, accept) {
+  const id = `panel-${crypto.randomUUID()}`;
+  let panel;
+  const show = (text, title, popup, state) =>
+    Promise.all([api.action.setBadgeText({ tabId, text }), api.action.setTitle({ tabId, title }),
+      api.action.setPopup({ tabId, popup }), api.action[state](tabId)]).catch(() => {}); // the tab is gone
+  const withdraw = () => {
+    if (!choosers.delete(id)) return;
+    panel?.disconnect();
+    if (offers.get(tabId) !== id) return; // a newer request's offer
+    offers.delete(tabId);
+    show("", "Signet", "", "disable");
+  };
+  choosers.set(id, (port) => {
+    panel = port;
+    port.postMessage(offer);
+    port.onMessage.addListener(({ choice }) => {
+      if (Number.isInteger(choice) && choosers.has(id)) accept(choice);
+    });
+  });
+  offers.set(tabId, id);
+  api.action.setBadgeBackgroundColor({ tabId, color: dark ? "#181212" : "#f7f3f3" }).catch(() => {});
+  api.action.setBadgeTextColor({ tabId, color: dark ? "#e5323f" : "#c8102e" }).catch(() => {});
+  show(String(offer.accounts.length), `Sign in to ${offer.rpId} with a passkey`, `${CHOOSER}#${id}`, "enable");
+  return withdraw;
+}
+
 // --- The account chooser ---
 //
-// A popup window of the extension's own page: the site can neither draw into it
-// nor script it.
+// The extension's own page, in a popup window or the button's panel: the site can
+// neither draw into it nor script it.
 
 const CHOOSER = api.runtime.getURL("chooser.html");
-const choosers = new Map(); // id -> { question, choose }
+const choosers = new Map(); // id -> what to do with the port of the page that opened
 
 // Opens the chooser and calls reply once with an account index, or null when the
 // window is closed. Returns a function that closes the window.
@@ -71,7 +110,7 @@ function openChooser(question, tab, reply) {
   const removed = (closed) => {
     if (closed !== windowId) return;
     windowId = undefined;
-    choosers.get(id)?.choose(null);
+    choose(null);
   };
   api.windows.onRemoved.addListener(removed);
   const close = () => {
@@ -80,13 +119,15 @@ function openChooser(question, tab, reply) {
     if (windowId !== undefined) api.windows.remove(windowId).catch(() => {});
     windowId = undefined;
   };
-  choosers.set(id, {
-    question,
-    choose: (choice) => {
-      if (!choosers.has(id)) return;
-      close();
-      reply(choice);
-    },
+  const choose = (choice) => {
+    if (!choosers.has(id)) return;
+    close();
+    reply(choice);
+  };
+  choosers.set(id, (port) => {
+    port.postMessage(question);
+    port.onMessage.addListener(({ choice }) => choose(Number.isInteger(choice) ? choice : null));
+    port.onDisconnect.addListener(() => choose(null));
   });
   // Tall enough for the accounts, up to a point; the list scrolls beyond it.
   const width = 410, height = Math.min(660, 274 + 78 * question.accounts.length);
@@ -98,28 +139,31 @@ function openChooser(question, tab, reply) {
       if (choosers.has(id)) windowId = w.id;
       else api.windows.remove(w.id).catch(() => {}); // cancelled while opening
     })
-    .catch(() => choosers.get(id)?.choose(null));
+    .catch(() => choose(null));
   return close;
 }
 
 function serveChooser(port) {
   const { sender } = port;
-  const entry = choosers.get(port.name.slice("chooser:".length));
-  if (sender.id !== api.runtime.id || !sender.url?.startsWith(CHOOSER) || !entry) {
+  const opened = choosers.get(port.name.slice("chooser:".length));
+  if (sender.id !== api.runtime.id || !sender.url?.startsWith(CHOOSER) || !opened) {
     port.disconnect();
     return;
   }
-  port.postMessage(entry.question);
-  port.onMessage.addListener(({ choice }) => {
-    entry.choose(Number.isInteger(choice) ? choice : null);
-  });
-  port.onDisconnect.addListener(() => entry.choose(null));
+  opened(port);
 }
+
+const dialogs = new Map(); // tab id -> cancels the tab's create or get, which may show a dialog
 
 api.runtime.onConnect.addListener((page) => {
   if (page.name.startsWith("chooser:")) return serveChooser(page);
   const { sender } = page;
+  let cancel;
+  const forget = () => {
+    if (dialogs.get(sender.tab?.id) === cancel) dialogs.delete(sender.tab?.id);
+  };
   const fail = (name, message, fallback) => {
+    forget();
     page.postMessage({ error: { name, message, fallback } });
     page.disconnect();
   };
@@ -128,9 +172,12 @@ api.runtime.onConnect.addListener((page) => {
   let host;
   let gone = false;
   let closeChooser = () => {};
+  let withdrawOffer = () => {};
   page.onDisconnect.addListener(() => {
     gone = true;
+    forget();
     closeChooser();
+    withdrawOffer();
     host?.disconnect();
   });
   page.onMessage.addListener(async (request) => {
@@ -138,7 +185,7 @@ api.runtime.onConnect.addListener((page) => {
       return fail("NotAllowedError", "Only top-level pages may use passkeys.", true);
     }
     const asksUser = request.command !== "info";
-    if (asksUser && !sender.tab.active) {
+    if (asksUser && request.command !== "conditional" && !sender.tab.active) {
       return fail("NotAllowedError", "The page is in the background.", false);
     }
     const origin = sender.origin ?? new URL(sender.url).origin;
@@ -149,20 +196,37 @@ api.runtime.onConnect.addListener((page) => {
     host = api.runtime.connectNative("com.davidanastasov.signet");
     let answered = false;
     host.onMessage.addListener((answer) => {
+      if (answer.offer) {
+        withdrawOffer = showOffer(sender.tab.id, answer.offer, request.dark, (choice) => {
+          dialogs.get(sender.tab.id)?.(); // one dialog per page
+          host.postMessage({ choice });
+        });
+        return;
+      }
       if (answer.choose) {
         closeChooser = openChooser(answer.choose, sender.tab, (choice) => host.postMessage({ choice }));
         return;
       }
       answered = true;
       closeChooser();
+      withdrawOffer();
       page.postMessage(answer);
       host.disconnect();
     });
     host.onDisconnect.addListener(() => {
       closeChooser();
+      withdrawOffer();
       const error = api.runtime.lastError ?? host.error;
       if (!answered) fail("NotAllowedError", `The passkey host stopped. ${error?.message ?? ""}`, true);
     });
+    if (asksUser && request.command !== "conditional") {
+      cancel = () => {
+        closeChooser();
+        host.disconnect();
+        fail("AbortError", "A newer request replaced this one.", false);
+      };
+      dialogs.set(sender.tab.id, cancel);
+    }
     host.postMessage({ command: request.command, origin, options: request.options });
   });
 });

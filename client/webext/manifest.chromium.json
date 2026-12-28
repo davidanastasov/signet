@@ -9,6 +9,9 @@
   "host_permissions": [
     "https://*/*"
   ],
+  "action": {
+    "default_title": "Signet"
+  },
   "content_scripts": [
     {
       "matches": [

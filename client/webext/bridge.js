@@ -16,8 +16,10 @@ window.addEventListener("message", (event) => {
   let port;
   const finish = (answer) => {
     if (!ports.delete(id)) return; // answered or cancelled already
-    window.postMessage({ signet: "response", id, answer }, window.origin);
     port?.disconnect();
+    // A conditional request is answered only with a passkey: a refusal would tell the page that there is none here.
+    if (command === "conditional" && !answer.result) return;
+    window.postMessage({ signet: "response", id, answer }, window.origin);
   };
   const unavailable = { error: { name: "NotAllowedError", message: "The passkey service is not available.", fallback: true } };
   ports.set(id, { disconnect: () => port?.disconnect() });
@@ -25,7 +27,8 @@ window.addEventListener("message", (event) => {
     port = api.runtime.connect();
     port.onMessage.addListener(finish);
     port.onDisconnect.addListener(() => finish(unavailable));
-    port.postMessage({ command, options });
+    // The theme is for the badge: Chromium's background script cannot ask for it.
+    port.postMessage({ command, options, dark: matchMedia("(prefers-color-scheme: dark)").matches });
   } catch {
     finish(unavailable); // the extension was reloaded
   }
