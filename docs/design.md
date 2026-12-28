@@ -292,19 +292,43 @@ origin may use the RP ID. In `signet-host` (`origin.go`), as the browser normall
 - Origin is exactly `scheme://host[:port]`: `https`, or `http` for `localhost` and `*.localhost`. No path, no user info.
 - The host is not an IP address, is lowercase, has no trailing dot.
 - The RP ID is the host, or a parent domain of it that is not a public suffix (public suffix list). Private names such
-  as `id.pi.internal` work. Anything else is `SecurityError` (`TestRPID` has the table) and goes to the browser, which
-  may accept it: a site can list related origins for its RP ID, as Meta does for Instagram. Signet does not read that list.
+  as `id.pi.internal` work (`TestRPID` has the table). For another site's RP ID, that site's list of related origins
+  decides (below). Anything else is `SecurityError` and goes to the browser.
 - The origin comes from the browser (`sender.origin` in `background.js`), never from the page. A page that talks to the
   bridge itself cannot choose it (browser test "forged origin refused").
 - `clientDataJSON` is written in the exact form WebAuthn prescribes, `crossOrigin` false: the extension serves only
   top-level pages.
 
+Related origins (WebAuthn Level 3, 5.11). A site can let other origins use its RP ID, as Meta does for Instagram with
+`accounts.meta.com`. The owner of the RP ID decides, never the page: `evil.com` asking for `google.com` is checked against
+Google's list.
+
+- The host asks only if the page's own origin is valid and the RP ID is a plain lowercase domain name: no IP address, port,
+  path or public suffix (`TestOtherSite`). It sends `{"related": {rpId}}` on the native-messaging port and gets
+  `{"origins": [...]}`, or null.
+- `background.js` fetches `https://<RP ID>/.well-known/webauthn` without cookies, referrer or cache. It must be status 200,
+  `application/json`, at most 256 KB, within 3 seconds. The host already trusts the extension for the page's origin, so
+  this adds no new trusted part.
+- The host matches scheme, host and port, and counts at most five different registrable names, in the order of the list
+  (`TestIsRelated`).
+- An untrusted certificate fails the fetch. Firefox's exceptions also cover requests from extensions, so there the
+  extension checks the certificate of this request too and cancels it.
+- Redirects are refused, stricter than the standard, which allows them over HTTPS: `fetch` does not show whether every hop
+  was HTTPS. A list behind a redirect (`meta.com` has one, `accounts.meta.com` does not) is not used.
+- Any failure is `SecurityError` and goes to the browser, as before. The PIN dialog and the account chooser name both sites:
+  the RP ID and "Requested by" the page. `clientDataJSON` has the page's real origin, and the TPM policy is unchanged.
+
+What this weakens: a hacked site on the list can ask for the owner's passkeys; whoever can place a file at that path on
+the RP ID's domain can add an origin; and a page, also in a background tab through autofill, can make the extension send
+requests to domains it names, on the local network too, without seeing the answers.
+
 Autofill (conditional mediation). A login page can ask for a passkey before the user does anything; the browser then
 offers its own passkeys in the list under the username field. An extension cannot add to that list, so Signet offers its
 passkeys on the extension's toolbar button.
 
-- The request goes to the browser and to the host (`conditional`), and the first one used ends the other.
-- With a passkey for the site, the host sends `{"offer": {rpId, rpName, accounts}}`. The button's badge counts the
+- The request goes to the browser and to the host (`conditional`), and the first one used ends the other. A browser
+  without related origins refuses with `SecurityError`; the page gets that error only if the host refuses too.
+- With a passkey for the site, the host sends `{"offer": {rpId, rpName, site, accounts}}`. The button's badge counts the
   accounts, and nothing else appears. A click on the button opens the chooser as its panel, which has the accounts
   already and lists even a single one, so the user sees it before the PIN. Closing the panel changes nothing. The badge
   stays until a sign-in succeeds: after a cancel or wrong PINs the user can pick again, and a pick while the PIN dialog is
@@ -312,7 +336,8 @@ passkeys on the extension's toolbar button.
 - The panel is the same page as the chooser window. The browser draws both, so the site can neither read nor cover them.
   Only the panel hangs from the browser's own toolbar, where a site cannot imitate it, and only the user opens it.
 - The page is answered only with a passkey. Every refusal, "no passkey here" included, stays silent: `bridge.js`, out of
-  the page's reach, drops it. Otherwise any page could look for passkeys without the user noticing.
+  the page's reach, drops it. Otherwise any page could look for passkeys without the user noticing. Only the refusal of
+  an RP ID that the page may not use gets through, which says nothing about passkeys.
 - The offer ends when the page aborts, goes away, or makes a newer request. It returns if going back shows the same page
   again, as Firefox does. One `signet-host` process waits for as long as the offer stands, and none if there is no
   passkey.
@@ -346,7 +371,7 @@ user, and otherwise hands the request back to the browser.
   trusted site that sends that header.
 
 Account choice. A sign-in button that finds several passkeys for the site asks which one before the PIN. The host sends the
-extension a question on the same native-messaging port, `{"choose": {rpId, rpName, accounts}}`, and waits for
+extension a question on the same native-messaging port, `{"choose": {rpId, rpName, site, accounts}}`, and waits for
 `{"choice": index}`, or `{"choice": null}` when the user closed the window. The extension shows a popup window of its own
 page (`chooser.html`): the site can neither draw into it nor script it, and names are set only as text. One passkey
 goes straight to the PIN dialog. The names come from the site at registration (`FindCredentials` returns them), so the
@@ -389,7 +414,9 @@ No result tables; each test states what it shows. `authenticator/test`, `authent
 | `TestNothingWithoutVerification` | No credential is made or signed with a wrong or missing PIN, and a failed registration stores nothing |
 | `TestWrongRPIDFails`, `TestRejectsBadRequests` | Right ID for the wrong site finds nothing; malformed IDs are ignored; bad requests never reach the PIN check |
 | `TestRPID`, `TestBadRequests` (`nativehost`) | The RP ID and origin rules; bad requests are answered without touching the bus |
+| `TestOtherSite`, `TestIsRelated` (`nativehost`), `TestHostRelatedOrigin` (`client/test`) | Which RP IDs are asked for a list, and which origins it admits; without a match no dialog appears |
 | `TestHostConditional` (`client/test`), `autofill.mjs` (browser) | A conditional request shows no dialog before the click on the button; the page is not told that there is no passkey; cancel, abort and leaving the page |
+| `related.mjs` (browser) | A listed origin registers and signs in, with both sites in the dialog; an unlisted one, and a list that is missing, too long, of another type, redirected or behind a clicked-through certificate, reach no service |
 | `TestAttackRunsNativeHost` (`client/test`) | A program that starts `signet-host` can claim any origin. The user then sees a dialog naming that site, and the PIN is still needed |
 | `run.mjs` (browser) | Forged origin, other site's RP ID, abort closes the dialog and never reaches the service, a newer request replaces an older one, exclude list, cancel; the account chosen in the extension's window is the one signed with, and closing the window reaches no service |
 | `cert.mjs` (browser) | No passkeys after clicking through a certificate warning |
@@ -470,7 +497,7 @@ Each was checked against the code and tests.
 - **Recovery.** Losing the TPM, or forgetting the PIN, loses every passkey. Root runs `sudo signet user reset USER`, which
   deletes the user's epoch counter and folder; removing the folder by hand would leave the counter on the TPM. Each site
   needs a second way to sign in.
-- **Coverage.** No iframes, no entries in the browser's own autofill list (a toolbar button instead), no related origins, no fingerprint or face, no
+- **Coverage.** No iframes, no entries in the browser's own autofill list (a toolbar button instead), no fingerprint or face, no
   `hmac-secret` or PRF, ES256 only, no attestation.
 - **Not tied to the boot state.** Keys could be bound to PCR values so they stop working if startup was tampered with.
   Not built.

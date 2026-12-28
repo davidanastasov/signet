@@ -20,6 +20,7 @@ type Ceremony struct {
 	Register bool
 	Delete   bool
 	RPID     string
+	Site     string // the site that asks, if it is only related to the RP ID
 	Account  string // may be empty
 }
 
@@ -36,6 +37,10 @@ func Verify(ctx context.Context, dialogs Pinentry, c Ceremony, try func(pin stri
 	}
 
 	d := Dialog{Description: verb + " " + Clean(c.RPID), OK: button}
+	if c.Site != "" {
+		d.Description += "\nRequested by " + Clean(c.Site)
+	}
+
 	if c.Account != "" {
 		d.Description += "\nAccount: " + Clean(c.Account)
 	}

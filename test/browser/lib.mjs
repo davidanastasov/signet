@@ -17,6 +17,7 @@ export const pin = "browser-test-pin";
 export const children = [];
 export const trustedKeys = []; // public key hashes of test certificates that Brave accepts as trusted
 export const otherExtensions = []; // folders of extensions that Brave loads next to ours
+export const network = {}; // proxyPort: a proxy for all HTTPS; authority: a certificate file that Firefox trusts
 export const start = (cmd, args, options = {}) => {
   const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], ...options });
   child.log = "";
@@ -65,9 +66,18 @@ export const pick = (name) => inChooser(`[...document.querySelectorAll(".card")]
 async function firefox(home, env) {
   const profile = join(home, "profile");
   mkdirSync(profile);
+  if (network.authority) {
+    const db = ["-d", `sql:${profile}`];
+    execFileSync("certutil", ["-N", ...db, "--empty-password"]);
+    execFileSync("certutil", ["-A", ...db, "-n", "test", "-t", "C,,", "-i", network.authority]);
+  }
   // Only the profile's own add-ons: over a Signet installed for the whole system, the test's copy
   // would count as an update and get no host permissions.
-  writeFileSync(join(profile, "user.js"), 'user_pref("extensions.enabledScopes", 1);\n');
+  const prefs = { "extensions.enabledScopes": 1 };
+  if (network.proxyPort) {
+    Object.assign(prefs, { "network.proxy.type": 1, "network.proxy.ssl": "127.0.0.1", "network.proxy.ssl_port": network.proxyPort });
+  }
+  writeFileSync(join(profile, "user.js"), Object.entries(prefs).map(([k, v]) => `user_pref("${k}", ${JSON.stringify(v)});\n`).join(""));
   // System access lets the test reach the extension's own pages (the account chooser).
   const child = start("firefox", ["--headless", "--no-remote", "--profile", profile, "--remote-debugging-port", "0"],
     { env: { ...env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1" } });
@@ -149,7 +159,8 @@ async function brave(home, env) {
   const child = start("brave", [
     "--headless=new", "--password-store=basic", "--no-first-run", "--disable-gpu", `--user-data-dir=${join(home, ".config/BraveSoftware/Brave-Browser")}`,
     "--remote-debugging-pipe", "--enable-unsafe-extension-debugging",
-    ...(trustedKeys.length ? [`--ignore-certificate-errors-spki-list=${trustedKeys}`] : []), "about:blank",
+    ...(trustedKeys.length ? [`--ignore-certificate-errors-spki-list=${trustedKeys}`] : []),
+    ...(network.proxyPort ? [`--proxy-server=127.0.0.1:${network.proxyPort}`] : []), "about:blank",
   ], { env, stdio: ["ignore", "pipe", "pipe", "pipe", "pipe"] });
   let buffer = "";
   const send = rpc((text) => child.stdio[3].write(text + "\0"), (fn) =>
@@ -190,7 +201,7 @@ async function brave(home, env) {
     },
     button: async (click = false) => {
       const { targetInfos } = await send("Target.getTargets", {});
-      const worker = targetInfos.find((t) => t.type === "service_worker" && t.url.endsWith("/background.js"));
+      const worker = targetInfos.find((t) => t.type === "service_worker" && t.url === "chrome-extension://pphhfphhloaokbfbpfmlcbheffhajedf/background.js");
       const { sessionId: s } = await send("Target.attachToTarget", { targetId: worker.targetId, flatten: true });
       const r = await send("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `(async () => {
         const tab = (await chrome.tabs.query({})).reduce((a, b) => (a.id > b.id ? a : b)); // the one open() made

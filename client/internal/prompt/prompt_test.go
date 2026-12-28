@@ -25,6 +25,18 @@ func fakePinentry(t *testing.T, answers ...string) (prompt.Pinentry, func() stri
 	}
 }
 
+func TestVerifyNamesRelatedSite(t *testing.T) {
+	dialogs, log := fakePinentry(t, "pin")
+	c := prompt.Ceremony{RPID: "accounts.example", Site: "shop.example", Account: "alice"}
+	if err := prompt.Verify(context.Background(), dialogs, c, func(string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := "SETDESC Sign in to accounts.example%0ARequested by shop.example%0AAccount: alice\n"; !strings.Contains(log(), want) {
+		t.Errorf("no dialog with %q:\n%s", want, log())
+	}
+}
+
 func TestVerifyRetriesAndShowsSite(t *testing.T) {
 	dialogs, log := fakePinentry(t, "", "wrong-pin", "right-pin")
 	var tried []string

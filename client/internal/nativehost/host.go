@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 
 	"davidanastasov.com/signet/dbusapi"
 	"github.com/godbus/dbus/v5"
@@ -116,12 +117,29 @@ func account(n int, a Answer, err error) (int, error) {
 	return *a.Choice, nil
 }
 
+// allowedRPID returns the RP ID the page may use. If the page may use it only
+// because the RP ID's own site lists it as related, site names the page, to be
+// shown to the user.
+func allowedRPID(ctx context.Context, ext extension, origin, rpID string) (id, site string, err error) {
+	id, err = checkRPID(origin, rpID)
+	if !errors.Is(err, errOtherSite) {
+		return id, "", err
+	}
+
+	a, err := ext.ask(ctx, Question{Related: &RelatedRequest{RPID: rpID}})
+	if err != nil || !isRelated(origin, a.Origins) {
+		return "", "", errSecurity
+	}
+
+	return rpID, strings.TrimPrefix(origin, "https://"), nil
+}
+
 func (h *Host) handle(ctx context.Context, req Request, ext extension) (any, error) {
 	switch req.Command {
 	case "info":
 		return h.info(ctx)
 	case "create":
-		return h.create(ctx, req)
+		return h.create(ctx, req, ext)
 	case "get", "conditional":
 		return h.get(ctx, req, ext)
 	}
@@ -144,7 +162,7 @@ func (h *Host) info(ctx context.Context) (any, error) {
 	return map[string]any{"pinSet": info.PINSet}, nil
 }
 
-func (h *Host) create(ctx context.Context, req Request) (any, error) {
+func (h *Host) create(ctx context.Context, req Request, ext extension) (any, error) {
 	var opt createOptions
 	if err := json.Unmarshal(req.Options, &opt); err != nil {
 		return nil, fmt.Errorf("%w: %w", errType, err)
@@ -154,7 +172,7 @@ func (h *Host) create(ctx context.Context, req Request) (any, error) {
 		return nil, fmt.Errorf("%w: challenge or user ID", errType)
 	}
 
-	rpID, err := checkRPID(req.Origin, opt.RP.ID)
+	rpID, site, err := allowedRPID(ctx, ext, req.Origin, opt.RP.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +232,7 @@ func (h *Host) create(ctx context.Context, req Request) (any, error) {
 	}
 
 	var reg *dbusapi.Registration
-	ceremony := prompt.Ceremony{Register: true, RPID: rpID, Account: account}
+	ceremony := prompt.Ceremony{Register: true, RPID: rpID, Site: site, Account: account}
 	err = prompt.Verify(ctx, dialogs, ceremony, func(pin string) (err error) {
 		reg, err = c.MakeCredential(ctx, request, pin)
 		return err
@@ -252,7 +270,7 @@ func (h *Host) get(ctx context.Context, req Request, ext extension) (any, error)
 		return nil, fmt.Errorf("%w: challenge", errType)
 	}
 
-	rpID, err := checkRPID(req.Origin, opt.RPID)
+	rpID, site, err := allowedRPID(ctx, ext, req.Origin, opt.RPID)
 	if err != nil {
 		return nil, err
 	}
@@ -286,9 +304,9 @@ func (h *Host) get(ctx context.Context, req Request, ext extension) (any, error)
 		return nil, err
 	}
 
-	accounts := chooseRequest(rpID, found)
+	accounts := chooseRequest(rpID, site, found)
 	sign := func(ctx context.Context, choice int) (any, error) {
-		return h.sign(ctx, c, dialogs, rpID, found[choice], clientData)
+		return h.sign(ctx, c, dialogs, rpID, site, found[choice], clientData)
 	}
 	if req.Command == "conditional" {
 		return offer(ctx, ext, accounts, sign)
@@ -345,11 +363,11 @@ func offer(ctx context.Context, ext extension, q ChooseRequest, sign func(contex
 }
 
 // sign asks for the PIN and signs with one passkey.
-func (h *Host) sign(ctx context.Context, c *dbusapi.Client, dialogs prompt.Pinentry, rpID string, account dbusapi.Account, clientData []byte) (any, error) {
+func (h *Host) sign(ctx context.Context, c *dbusapi.Client, dialogs prompt.Pinentry, rpID, site string, account dbusapi.Account, clientData []byte) (any, error) {
 	hash := sha256.Sum256(clientData)
 	request := dbusapi.GetAssertionRequest{RPID: rpID, ClientDataHash: hash[:], CredentialID: account.CredentialID}
 	var got *dbusapi.Assertion
-	ceremony := prompt.Ceremony{RPID: rpID, Account: account.Name}
+	ceremony := prompt.Ceremony{RPID: rpID, Site: site, Account: account.Name}
 	err := prompt.Verify(ctx, dialogs, ceremony, func(pin string) (err error) {
 		got, err = c.GetAssertion(ctx, request, pin)
 		return err
@@ -371,8 +389,8 @@ func (h *Host) sign(ctx context.Context, c *dbusapi.Client, dialogs prompt.Pinen
 }
 
 // The names come from websites: cleaned as for the PIN dialog.
-func chooseRequest(rpID string, found []dbusapi.Account) ChooseRequest {
-	q := ChooseRequest{RPID: rpID, Accounts: make([]ChooseAccount, len(found))}
+func chooseRequest(rpID, site string, found []dbusapi.Account) ChooseRequest {
+	q := ChooseRequest{RPID: rpID, Site: prompt.Clean(site), Accounts: make([]ChooseAccount, len(found))}
 	for i, f := range found {
 		if q.RPName == "" {
 			q.RPName = prompt.Clean(f.RPName)
