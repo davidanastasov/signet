@@ -145,6 +145,23 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   assert.equal(face.checks, 0);
   console.log(`${name}: ok: a click on a PIN-only account opens the PIN dialog`);
 
+  // Back from the camera: it stops, the list is as before, and another account can sign in.
+  face.result = "hang";
+  answers(pin);
+  signing = attempt(get);
+  await browser.chooser(pick("carol"));
+  await until("the check", () => face.checks === 1);
+  await browser.chooser(whileChecking(`document.getElementById("back").click()`));
+  await until("the camera to stop", () => face.cancelled === 1);
+  await sleep(300); // for the window to resize
+  const restored = await browser.chooser(pick("Alice"));
+  assert.equal(restored.site, "to sign in to Test (localhost)");
+  assert.equal(restored.height, 508);
+  assert.equal(await signing, "user-1".charCodeAt(0));
+  face.result = "ok";
+  face.checks = face.cancelled = 0;
+  console.log(`${name}: ok: back from the camera to the accounts`);
+
   // The site has its answer; the window shows a checkmark for a moment, then closes.
   const verified = async () => {
     const shown = await browser.chooser(whileChecking().replace('document.getElementById("checking").hidden', '!document.querySelector("#checking.verified")'));

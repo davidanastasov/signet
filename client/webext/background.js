@@ -151,8 +151,8 @@ const choosers = new Map(); // id -> what to do with the port of the page that o
 
 // Opens the window and calls reply with an answer: an account and a method, or
 // a null choice when the window is closed. That ends it, unless a face check
-// starts: the window then stays open, and the user may still switch to the PIN
-// or close it. Returns functions that close the window: at once, or after a
+// starts: the window then stays open, and the user may still switch to the PIN,
+// go back to the accounts or close it. Returns functions that close the window: at once, or after a
 // moment in which it shows that the face check passed, if there was one.
 function openChooser(question, tab, reply) {
   const id = crypto.randomUUID();
@@ -175,15 +175,15 @@ function openChooser(question, tab, reply) {
   const choose = (answer) => {
     if (!choosers.has(id)) return;
     checking = answer.method === "biometric" && !question.create;
-    if (!checking) close();
-    else if (windowId !== undefined) api.windows.update(windowId, { height: CHECK_HEIGHT + requester }).catch(() => {});
+    if (!checking && !answer.back) close();
+    else if (windowId !== undefined) api.windows.update(windowId, { height: checking ? CHECK_HEIGHT + requester : height }).catch(() => {});
     reply(answer);
   };
   let page;
   choosers.set(id, (port) => {
     page = port;
     port.postMessage(question);
-    port.onMessage.addListener(({ choice, method }) => choose(Number.isInteger(choice) ? { choice, method } : { choice: null }));
+    port.onMessage.addListener(({ choice, method, back }) => choose(Number.isInteger(choice) ? { choice, method } : { choice: null, back }));
     port.onDisconnect.addListener(() => choose({ choice: null }));
   });
   // Tall enough for the accounts, up to a point; the list scrolls beyond it.

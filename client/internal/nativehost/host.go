@@ -317,17 +317,31 @@ func (h *Host) get(ctx context.Context, req Request, w *window) (any, error) {
 		method = methodBiometric
 	}
 
-	var got *dbusapi.Assertion
-	if method == methodBiometric {
-		if got, err = h.withoutPIN(ctx, w, q, request(choice)); err != nil {
+	for method == methodBiometric {
+		got, err := h.withoutPIN(ctx, w, q, request(choice))
+		if got != nil {
+			return signed(got, clientData), nil
+		}
+
+		if err == nil {
+			break // the PIN
+		}
+
+		if !errors.Is(err, errBack) {
 			return nil, err
 		}
+
+		answer, err := w.answer(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+
+		choice, method = *answer.Choice, answer.Method
 	}
 
-	if got == nil {
-		if got, err = withPIN(ctx, choice); err != nil {
-			return nil, err
-		}
+	got, err := withPIN(ctx, choice)
+	if err != nil {
+		return nil, err
 	}
 
 	return signed(got, clientData), nil

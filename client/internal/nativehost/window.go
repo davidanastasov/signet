@@ -3,6 +3,7 @@ package nativehost
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 
@@ -10,6 +11,9 @@ import (
 
 	"davidanastasov.com/signet/client/internal/prompt"
 )
+
+// errBack: the user went back from the face check to the accounts.
+var errBack = errors.New("back to the accounts")
 
 // window is the extension's own window, or its button's panel, where the user picks
 // an account and a method. It sees no secret, so it is not a trust boundary.
@@ -65,6 +69,8 @@ func (w *window) answer(ctx context.Context, q ChooseRequest) (Answer, error) {
 	}
 
 	switch {
+	case a.Back:
+		return a, errBack
 	case a.Choice == nil:
 		return a, prompt.ErrCancelled
 	case *a.Choice < 0 || *a.Choice >= len(q.Accounts):
@@ -118,7 +124,7 @@ func (h *Host) withoutPIN(ctx context.Context, w *window, q ChooseRequest, reque
 		}
 
 		return nil, w.send(Question{Close: true})
-	case err := <-answered: // the PIN, or closed
+	case err := <-answered: // the PIN, back, or closed
 		return nil, err
 	}
 }

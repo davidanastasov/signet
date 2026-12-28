@@ -41,12 +41,26 @@ function showChecking(choice) {
   document.title = "Sign in – Signet";
   $("choose").textContent = "Sign in";
   $("purpose").textContent = "to";
-  document.querySelectorAll(".card").forEach((card, i) => {
+  const cards = document.querySelectorAll(".card");
+  cards.forEach((card, i) => {
     card.disabled = true;
     card.parentElement.hidden = i !== choice;
   });
+  $("back").hidden = cards.length < 2;
   $("checking").hidden = false;
   $("status").textContent = "Look at the camera"; // set now, so that screen readers announce it
+}
+
+// Back from the face check, which this stops, to all the accounts.
+function showAccounts() {
+  port.postMessage({ back: true });
+  document.title = "Choose an account – Signet";
+  $("choose").textContent = "Choose an account";
+  $("purpose").textContent = "to sign in to";
+  $("back").hidden = $("checking").hidden = true;
+  const cards = document.querySelectorAll(".card");
+  for (const card of cards) card.disabled = card.parentElement.hidden = false;
+  cards[selected].focus();
 }
 
 function card(title, subtitle, avatar) {
@@ -98,6 +112,7 @@ function showVerified() {
   $("checking").classList.add("verified");
   $("status").textContent = "Verified";
   $("use-pin").disabled = true;
+  $("back").hidden = true;
 }
 
 port.onMessage.addListener(({ rpId, rpName, site, accounts, create, checking, verified }) => {
@@ -113,6 +128,7 @@ port.onMessage.addListener(({ rpId, rpName, site, accounts, create, checking, ve
   if (checking) showChecking(0);
 });
 
+$("back").addEventListener("click", showAccounts);
 $("use-pin").addEventListener("click", () => answer(selected, "pin"));
 
 const cancel = () => window.close(); // the closed port is the answer

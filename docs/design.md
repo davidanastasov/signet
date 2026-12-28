@@ -431,9 +431,12 @@ user, and otherwise hands the request back to the browser.
 
 Account choice. A sign-in button that finds several passkeys for the site asks which one before the PIN. The host sends the
 extension a question on the same native-messaging port, `{"choose": {rpId, rpName, site, accounts}}`, and waits for
-`{"choice": index}`, or `{"choice": null}` when the user closed the window. The extension shows a popup window of its own
+`{"choice": index, "method": "pin" | "biometric"}`, or `{"choice": null}` when the user closed the window. The extension shows a popup window of its own
 page (`chooser.html`): the site can neither draw into it nor script it, and names are set only as text. One passkey
-goes straight to the PIN dialog. The names come from the site at registration (`FindCredentials` returns them), so the
+goes straight to the PIN dialog, or to the face check if it is a "PIN or face" one (`"checking": true` in the question).
+During a check the window shows that one account; the user can switch to the PIN, or go back to the accounts
+(`{"back": true}`), which stops the camera. `{"close": true}` from the host closes the window before the PIN dialog. A
+registration with convenience on asks for the passkey's kind the same way (`"create": true`). The names come from the site at registration (`FindCredentials` returns them), so the
 host cleans them as for the PIN dialog. The site is shown by its RP ID as well as its stored name, because the name
 is only what the site claimed. The chooser is not a trust boundary: it sees no secret, and a forged one could only pick
 an account, which the PIN dialog then names. Closing it, or its button "Choose another method", hands the request to

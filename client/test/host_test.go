@@ -494,6 +494,53 @@ func deployFace(t *testing.T, names ...string) *deployment {
 }
 
 // Which question the host asks, and whether the face or the PIN signs.
+// Back from a face check: the camera stops, and the next choice counts.
+func TestHostFaceBack(t *testing.T) {
+	d := deployFace(t, "pin-1", "face-2")
+	d.auth.SetFace(fakes.FaceHangs)
+	program, log := fakes.Pinentry(t, t.TempDir(), pin)
+	h := nativehost.Host{
+		Connect: func() (*dbus.Conn, error) { return dbus.Connect(d.bus) },
+		Dialogs: func() (prompt.Pinentry, error) { return prompt.Pinentry{Program: program}, nil },
+	}
+	in, toHost := io.Pipe()
+	fromHost, out := io.Pipe()
+	defer func() { _ = toHost.Close() }()
+	send := func(msg string) {
+		_ = binary.Write(toHost, binary.NativeEndian, uint32(len(msg)))
+		_, _ = io.WriteString(toHost, msg)
+	}
+	receive := func() []byte {
+		var size uint32
+		_ = binary.Read(fromHost, binary.NativeEndian, &size)
+		msg := make([]byte, size)
+		_, _ = io.ReadFull(fromHost, msg)
+
+		return msg
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	go func() { _ = out.CloseWithError(h.Serve(ctx, in, out)) }()
+
+	send(getRequest)
+	if msg := receive(); !bytes.HasPrefix(msg, []byte(`{"choose":`)) {
+		t.Fatalf("host sent %s, want a question", msg)
+	}
+
+	for _, msg := range []string{`{"choice":1,"method":"biometric"}`, `{"back":true}`, `{"choice":0,"method":"pin"}`} {
+		send(msg)
+		time.Sleep(200 * time.Millisecond) // a user is slower than this; the host drops what it did not ask for
+	}
+
+	if msg := receive(); !bytes.HasPrefix(msg, []byte(`{"result":`)) {
+		t.Errorf("host answered %s, want a passkey", msg)
+	}
+
+	if dialogs, _ := os.ReadFile(log); !bytes.Contains(dialogs, []byte("Account: pin-1\n")) {
+		t.Errorf("the dialog does not name the second choice:\n%s", dialogs)
+	}
+}
+
 func TestHostFace(t *testing.T) {
 	const checking = `"checking":true`
 	for _, c := range []struct {

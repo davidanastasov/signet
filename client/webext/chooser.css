@@ -205,6 +205,23 @@ h1 { margin: 0; font-size: 20px; font-weight: 650; }
 
 #status { margin: 0; text-align: center; font-weight: 600; }
 
+.back {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  padding: 6px;
+  display: grid;
+  background: none;
+  color: var(--muted);
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.back .icon { width: 22px; height: 22px; stroke-width: 2; }
+.back:hover { color: var(--accent); }
+.back:focus-visible { outline: 2px solid var(--accent); }
+
 .cancel {
   align-self: center;
   padding: 6px 14px;

@@ -87,6 +87,7 @@ const (
 type Answer struct {
 	Choice  *int     `json:"choice"`
 	Method  string   `json:"method"`
+	Back    bool     `json:"back"` // during a face check: stop it and wait for another choice
 	Origins []string `json:"origins"`
 }
 
