@@ -18,7 +18,7 @@ function element(tag, className, text) {
 }
 
 const $ = (id) => document.getElementById(id);
-let selected; // index of the account clicked
+let selected; // index of the account being checked
 
 port.onDisconnect.addListener(() => window.close()); // the request is over
 document.documentElement.classList.add("loading"); // until the accounts are here
@@ -35,9 +35,16 @@ function answer(choice, method) {
   if (method === "pin") window.close();
 }
 
-function showChecking() {
-  for (const card of document.querySelectorAll(".card")) card.disabled = true;
-  $("methods").hidden = true;
+// The camera is on for one account: only that one stays on the screen.
+function showChecking(choice) {
+  selected = choice;
+  document.title = "Sign in – Signet";
+  $("choose").textContent = "Sign in";
+  $("purpose").textContent = "to";
+  document.querySelectorAll(".card").forEach((card, i) => {
+    card.disabled = true;
+    card.parentElement.hidden = i !== choice;
+  });
   $("checking").hidden = false;
   $("status").textContent = "Look at the camera"; // set now, so that screen readers announce it
 }
@@ -75,21 +82,13 @@ function askKind({ userName, displayName }) {
 }
 
 function askAccount(accounts) {
-  $("methods").hidden = !accounts.some((a) => a.biometric);
   accounts.forEach(({ userName, displayName, biometric }, i) => {
     const name = displayName || userName || "(no name)";
     const button = card(name, userName !== name ? userName : "", initials(displayName || userName));
     if (biometric) button.append($("face-icon").content.cloneNode(true));
-    if (!biometric) { // one method, so nothing more to choose
-      button.addEventListener("click", () => answer(i, "pin"));
-      return;
-    }
-    button.setAttribute("aria-pressed", "false");
     button.addEventListener("click", () => {
-      selected = i;
-      for (const c of document.querySelectorAll(".card[aria-pressed]")) c.setAttribute("aria-pressed", String(c === button));
-      $("pick").hidden = true;
-      $("face").hidden = $("pin").hidden = false;
+      answer(i, biometric ? "biometric" : "pin");
+      if (biometric) showChecking(i);
     });
   });
 }
@@ -111,20 +110,9 @@ port.onMessage.addListener(({ rpId, rpName, site, accounts, create, checking, ve
   $("requester").textContent = `Requested by ${site}`;
   if (create) return askKind(accounts[0]);
   askAccount(accounts);
-  if (checking) {
-    selected = 0;
-    document.title = "Sign in – Signet";
-    $("choose").textContent = "Sign in";
-    $("purpose").textContent = "to";
-    showChecking();
-  }
+  if (checking) showChecking(0);
 });
 
-$("face").addEventListener("click", () => {
-  answer(selected, "biometric");
-  showChecking();
-});
-$("pin").addEventListener("click", () => answer(selected, "pin"));
 $("use-pin").addEventListener("click", () => answer(selected, "pin"));
 
 const cancel = () => window.close(); // the closed port is the answer

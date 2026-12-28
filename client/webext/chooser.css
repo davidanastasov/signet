@@ -130,7 +130,6 @@ h1 { margin: 0; font-size: 20px; font-weight: 650; }
 
 .user { font-size: 13px; color: var(--muted); }
 
-.card[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow); }
 .card:disabled { cursor: default; }
 .card:disabled:hover { background: var(--card); border-color: var(--border); box-shadow: var(--shadow); }
 
@@ -161,21 +160,6 @@ h1 { margin: 0; font-size: 20px; font-weight: 650; }
   justify-content: center;
   gap: 8px;
 }
-
-/* Holds the place of the buttons, so nothing moves when they appear. */
-.pick {
-  grid-column: 1 / -1;
-  height: 104px;
-  margin: 0;
-  display: grid;
-  place-items: center;
-  color: var(--muted);
-  border: 1px dashed var(--border);
-  border-radius: 12px;
-}
-
-#methods .method { animation: appear 160ms ease-out; }
-@keyframes appear { from { opacity: 0; } }
 
 .icon {
   width: 34px;
@@ -238,7 +222,6 @@ h1 { margin: 0; font-size: 20px; font-weight: 650; }
 
 @media (prefers-reduced-motion: reduce) {
   .card, .method, .looking .face, .looking .check { transition: none; }
-  #methods .method { animation: none; }
 }
 
 /* Normally over before it shows: the text appears only after a moment, so that it does not flash. */

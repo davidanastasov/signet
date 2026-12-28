@@ -75,7 +75,7 @@ and calls `GetAssertion`. In the TPM, one policy session proves the PIN and the 
 gives one signature.
 
 With [convenience](design.md#convenience-a-face-instead-of-the-pin) on, a registration first asks "PIN or face" or "PIN only".
-A login with a "PIN or face" passkey starts the camera at once, or after the user picks an account and "Face"; if the check
+A login with a "PIN or face" passkey starts the camera at once, or when the user picks its account; if the check
 fails, or the user prefers it, the PIN dialog opens.
 
 ## Repository layout

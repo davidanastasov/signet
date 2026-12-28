@@ -57,7 +57,7 @@ export const inChooser = (action) => `(() => {
   if (!cards.length) return null;
   const shown = {
     site: document.querySelector(".site").textContent, accounts: cards.map((c) => c.innerText.split("\\n")),
-    button: document.getElementById("cancel").textContent,
+    button: document.getElementById("cancel").textContent, height: window.outerHeight,
   };
   setTimeout(() => { ${action} }, 50);
   return JSON.stringify(shown);
@@ -65,7 +65,8 @@ export const inChooser = (action) => `(() => {
 // Runs in the window during a face check: what it shows, then an action.
 export const whileChecking = (action = "") => `(() => {
   if (document.getElementById("checking").hidden) return null;
-  const shown = { title: document.getElementById("choose").textContent, status: document.getElementById("status").textContent };
+  const shown = { title: document.getElementById("choose").textContent, status: document.getElementById("status").textContent,
+    cards: document.querySelectorAll("li:not([hidden])").length, height: window.outerHeight };
   setTimeout(() => { ${action} }, 50);
   return JSON.stringify(shown);
 })()`;

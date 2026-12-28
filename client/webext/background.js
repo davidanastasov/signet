@@ -145,6 +145,7 @@ function showOffer(tabId, offer, dark, accept) {
 // neither draw into it nor script it.
 
 const CHOOSER = api.runtime.getURL("chooser.html");
+const CHECK_HEIGHT = 476; // the window during a face check: one account and the camera
 const VERIFIED_MS = 1100; // how long the checkmark stays
 const choosers = new Map(); // id -> what to do with the port of the page that opened
 
@@ -157,6 +158,7 @@ function openChooser(question, tab, reply) {
   const id = crypto.randomUUID();
   let windowId;
   let checking = question.checking;
+  const requester = question.site ? 40 : 0; // the line that names a related site
   // The window can close before its page connects, so a closed port alone would miss it.
   const removed = (closed) => {
     if (closed !== windowId) return;
@@ -174,6 +176,7 @@ function openChooser(question, tab, reply) {
     if (!choosers.has(id)) return;
     checking = answer.method === "biometric" && !question.create;
     if (!checking) close();
+    else if (windowId !== undefined) api.windows.update(windowId, { height: CHECK_HEIGHT + requester }).catch(() => {});
     reply(answer);
   };
   let page;
@@ -185,8 +188,7 @@ function openChooser(question, tab, reply) {
   });
   // Tall enough for the accounts, up to a point; the list scrolls beyond it.
   const cards = question.create ? 2 : question.accounts.length;
-  const methods = !question.create && question.accounts.some((a) => a.biometric) ? 124 : 0;
-  const width = 410, height = Math.min(660, 274 + (question.site ? 40 : 0) + 78 * cards + methods);
+  const width = 410, height = checking ? CHECK_HEIGHT + requester : Math.min(660, 274 + requester + 78 * cards);
   api.windows.get(tab.windowId)
     .then((w) => ({ left: Math.round(w.left + (w.width - width) / 2), top: Math.round(w.top + (w.height - height) / 3) }))
     .catch(() => ({}))

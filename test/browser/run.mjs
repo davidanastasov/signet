@@ -95,7 +95,7 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   const shown = await browser.chooser(pick("Alice"));
   assert.deepEqual(shown, {
     site: "to sign in to Test (localhost)", accounts: [["A", "Alice", "alice"], ["BB", "Bob Builder", "bob"]],
-    button: "Choose another method",
+    button: "Choose another method", height: 430,
   });
   assert.deepEqual(await chosen, { ok: true, uv: true, count: 6 });
   const dialogs = readFileSync(join(home, "log"), "utf8").slice(dialogsBefore);
@@ -135,7 +135,7 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   assert.match(signet("passkey", "list"), /carol +PIN or face/);
   console.log(`${name}: ok: the kind of a new passkey is chosen in the window`);
 
-  // Several accounts: one screen, an account and then a method.
+  // Several accounts: a click on one starts its method.
   const get = `navigator.credentials.get({publicKey: {challenge: new Uint8Array(32)}}).then((c) => new Uint8Array(c.response.userHandle)[0])`;
   const byName = (n) => `[...document.querySelectorAll(".card")].find((c) => c.querySelector(".name").textContent === "${n}")`;
   answers(pin);
@@ -148,23 +148,21 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   // The site has its answer; the window shows a checkmark for a moment, then closes.
   const verified = async () => {
     const shown = await browser.chooser(whileChecking().replace('document.getElementById("checking").hidden', '!document.querySelector("#checking.verified")'));
-    assert.equal(shown.status, "Verified");
+    assert.deepEqual(shown, { title: "Sign in", status: "Verified", cards: 1, height: 476 });
     await sleep(1500);
   };
   let pins = dialogCount();
   signing = attempt(get);
-  await browser.chooser(inChooser(`
-    const face = document.getElementById("face");
-    if (!face.hidden || document.querySelectorAll(".card .face-icon").length !== 1) return;
-    ${byName("carol")}.click();
-    if (face.hidden || !document.getElementById("pick").hidden) return;
-    face.click();`));
-  assert.deepEqual(await browser.chooser(whileChecking()), { title: "Choose an account", status: "Look at the camera" });
+  const three = await browser.chooser(inChooser(`
+    if (document.querySelectorAll(".card .face-icon").length !== 1) return;
+    ${byName("carol")}.click();`));
+  assert.equal(three.height, 508, "an account with face changed the height of the list");
+  assert.equal((await browser.chooser(whileChecking())).status, "Look at the camera");
   assert.equal(await signing, 3);
   await verified();
   assert.equal(dialogCount(), pins, "a PIN dialog was shown");
   assert.equal(face.checks, 1);
-  console.log(`${name}: ok: account and face chosen on one screen, no PIN`);
+  console.log(`${name}: ok: a click on an account with face starts the camera on the single-account screen, no PIN`);
 
   // One account: the camera starts at once.
   const list = signet("passkey", "list").trim().split("\n").slice(1).map((l) => l.trim().split(/ {2,}/));
@@ -175,7 +173,7 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   }
   pins = dialogCount();
   signing = attempt(get);
-  assert.deepEqual(await browser.chooser(whileChecking()), { title: "Sign in", status: "Look at the camera" });
+  assert.equal((await browser.chooser(whileChecking())).status, "Look at the camera");
   assert.equal(await signing, 3);
   await verified();
   assert.equal(dialogCount(), pins);
