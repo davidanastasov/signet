@@ -17,7 +17,17 @@ function element(tag, className, text) {
   return e;
 }
 
+port.onDisconnect.addListener(() => window.close()); // the request is over
+document.documentElement.classList.add("loading"); // until the accounts are here
+// In the button's panel there is no other method to go to: closing it leaves the offer.
+if (location.hash.startsWith("#panel-")) {
+  document.documentElement.classList.add("panel");
+  document.getElementById("choose").textContent = "Choose a passkey";
+  document.getElementById("cancel").hidden = true;
+}
+
 port.onMessage.addListener(({ rpId, rpName, accounts }) => {
+  document.documentElement.classList.remove("loading");
   document.getElementById("rp-name").textContent = rpName || rpId;
   // The RP ID is what the browser checked; the name is only what the site says.
   document.getElementById("rp-id").textContent = rpName ? `(${rpId})` : "";

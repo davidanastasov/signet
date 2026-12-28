@@ -9,6 +9,9 @@
   "host_permissions": [
     "https://*/*"
   ],
+  "action": {
+    "default_title": "Signet"
+  },
   "content_scripts": [
     {
       "matches": [
@@ -34,7 +37,7 @@
       "world": "MAIN"
     }
   ],
-  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1+xIhdRAvAG/fSYQraG+Mje/3zUef7FpAdQECoEec6hyCXwhzj18BBamMaSs1LV7j1xs4eAlOr33x1sqWGBFqDV2NyDpURqoBS3/KP0Kq49P6fD4qdKpAfBLAAhOgjH8TD1mV7IhcYVg171drdQ2nhe+mSU/rCGSl8iS8W3RWKaDshDEE7q0DQhJjjmO4tXToRGfATtuOPQgjL0T+4yAOWVvpfLM5OyNIBYltnW3FLU94c+AgS41L+IOtDqcgYF6saEm5fDqVbm+e8MhFS0TrvOfd/cD1NrUAVoo+TyCIhQg4trlKsvpnHQZsypYg7yOKw/PgRsjznndsoBA2HVVwwIDAQAB",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5pNi/ywqYdEJ6f8rM1KFyBcn6H8v7zGtYqusYvf1qo6kidU36XlN0P4UxNtpZmB+xL+aSDxqBVQDWaBnyrvthaQFCoZTHu3QDe5qEClt9tzJlVmJSdC7P87ZTfCO59gLwcMshK26xpv3up8y2NS8SZ+5Z3LbYYke5OQhPX4DeTjDjHF1wh9dsiV0+fJoa9Y5PfrU3Lv54/aHFLIFenjZKaEykNKIwFd76f1B6aaqauIRW9JGg57AYrTxzaupArzCzsvftw2znpRrTwP/ywTl/elJkPyuuZB1Cp+QvzeP4o+qWRVGIyO8nn1bT+f5VF5BuFpRrHY2si0N2I9YOCD1kQIDAQAB",
   "minimum_chrome_version": "116",
   "background": {
     "service_worker": "background.js"

@@ -299,6 +299,38 @@ origin may use the RP ID. In `signet-host` (`origin.go`), as the browser normall
 - `clientDataJSON` is written in the exact form WebAuthn prescribes, `crossOrigin` false: the extension serves only
   top-level pages.
 
+Autofill (conditional mediation). A login page can ask for a passkey before the user does anything; the browser then
+offers its own passkeys in the list under the username field. An extension cannot add to that list, so Signet offers its
+passkeys on the extension's toolbar button.
+
+- The request goes to the browser and to the host (`conditional`), and the first one used ends the other.
+- With a passkey for the site, the host sends `{"offer": {rpId, rpName, accounts}}`. The button's badge counts the
+  accounts, and nothing else appears. A click on the button opens the chooser as its panel, which has the accounts
+  already and lists even a single one, so the user sees it before the PIN. Closing the panel changes nothing. The badge
+  stays until a sign-in succeeds: after a cancel or wrong PINs the user can pick again, and a pick while the PIN dialog is
+  open replaces it. The accounts are those from when the page asked.
+- The panel is the same page as the chooser window. The browser draws both, so the site can neither read nor cover them.
+  Only the panel hangs from the browser's own toolbar, where a site cannot imitate it, and only the user opens it.
+- The page is answered only with a passkey. Every refusal, "no passkey here" included, stays silent: `bridge.js`, out of
+  the page's reach, drops it. Otherwise any page could look for passkeys without the user noticing.
+- The offer ends when the page aborts, goes away, or makes a newer request. It returns if going back shows the same page
+  again, as Firefox does. One `signet-host` process waits for as long as the offer stands, and none if there is no
+  passkey.
+- Rejected: a list drawn under the field (more code inside a page that may cover or move it), and the chooser window on a
+  click in the field (it would also appear to people who want to type a password).
+
+Other extensions. Password managers such as LastPass replace `navigator.credentials` too. Whichever script runs last is
+asked first, and holds the request while it offers a passkey of its own.
+
+- Chrome and Brave run the scripts of extensions in the order of their IDs, whatever the order of installation (measured
+  with six extensions in Chrome 159 and Brave 159; not a documented promise). Signet's ID comes from the key in its
+  manifest, chosen so that the ID starts with `pp`: it runs last and is asked first. LastPass's starts with `hdok`.
+- Firefox's order follows neither the ID, the installation nor the internal UUID in a way we can use, so there a password
+  manager may be asked first.
+- Signet first, then the rest: without a passkey, or after a cancel, the request goes to the password manager, then to the
+  browser with its phones and security keys. This also holds for `authenticatorAttachment: "platform"`, as long as another
+  extension is next. Autofill requests go to both at once (`manager.mjs`).
+
 Untrusted certificates. The browser's own WebAuthn refuses pages whose certificate warning the user clicked through.
 Replacing `navigator.credentials` removes that check, so the extension redoes it before every request that asks the
 user, and otherwise hands the request back to the browser.
@@ -313,7 +345,7 @@ user, and otherwise hands the request back to the browser.
 - `cert.mjs` clicks through a warning page in both browsers and checks that no dialog appears; in Brave it also checks a
   trusted site that sends that header.
 
-Account choice. A sign-in that finds several passkeys for the site asks which one before the PIN. The host sends the
+Account choice. A sign-in button that finds several passkeys for the site asks which one before the PIN. The host sends the
 extension a question on the same native-messaging port, `{"choose": {rpId, rpName, accounts}}`, and waits for
 `{"choice": index}`, or `{"choice": null}` when the user closed the window. The extension shows a popup window of its own
 page (`chooser.html`): the site can neither draw into it nor script it, and names are set only as text. One passkey
@@ -357,6 +389,7 @@ No result tables; each test states what it shows. `authenticator/test`, `authent
 | `TestNothingWithoutVerification` | No credential is made or signed with a wrong or missing PIN, and a failed registration stores nothing |
 | `TestWrongRPIDFails`, `TestRejectsBadRequests` | Right ID for the wrong site finds nothing; malformed IDs are ignored; bad requests never reach the PIN check |
 | `TestRPID`, `TestBadRequests` (`nativehost`) | The RP ID and origin rules; bad requests are answered without touching the bus |
+| `TestHostConditional` (`client/test`), `autofill.mjs` (browser) | A conditional request shows no dialog before the click on the button; the page is not told that there is no passkey; cancel, abort and leaving the page |
 | `TestAttackRunsNativeHost` (`client/test`) | A program that starts `signet-host` can claim any origin. The user then sees a dialog naming that site, and the PIN is still needed |
 | `run.mjs` (browser) | Forged origin, other site's RP ID, abort closes the dialog and never reaches the service, a newer request replaces an older one, exclude list, cancel; the account chosen in the extension's window is the one signed with, and closing the window reaches no service |
 | `cert.mjs` (browser) | No passkeys after clicking through a certificate warning |
@@ -437,7 +470,7 @@ Each was checked against the code and tests.
 - **Recovery.** Losing the TPM, or forgetting the PIN, loses every passkey. Root runs `sudo signet user reset USER`, which
   deletes the user's epoch counter and folder; removing the folder by hand would leave the counter on the TPM. Each site
   needs a second way to sign in.
-- **Coverage.** No iframes, no autofill (conditional mediation), no related origins, no fingerprint or face, no
+- **Coverage.** No iframes, no entries in the browser's own autofill list (a toolbar button instead), no related origins, no fingerprint or face, no
   `hmac-secret` or PRF, ES256 only, no attestation.
 - **Not tied to the boot state.** Keys could be bound to PCR values so they stop working if startup was tampered with.
   Not built.

@@ -2,20 +2,26 @@ package test
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 
 	"davidanastasov.com/signet/client/internal/fakes"
+	"davidanastasov.com/signet/client/internal/nativehost"
+	"davidanastasov.com/signet/client/internal/prompt"
 )
 
 // runHost sends one request to the real native host, as the extension does, and
@@ -61,7 +67,7 @@ func runHost(t *testing.T, d *deployment, pinentry, msg string, choose ...func(q
 			t.Fatal(err)
 		}
 
-		if !bytes.HasPrefix(answer, []byte(`{"choose":`)) {
+		if !bytes.HasPrefix(answer, []byte(`{"choose":`)) && !bytes.HasPrefix(answer, []byte(`{"offer":`)) {
 			_ = in.Close()
 			return answer
 		}
@@ -166,6 +172,147 @@ func TestHostChoosesAccount(t *testing.T) {
 
 	if bytes.Contains(dialogs, []byte("CONFIRM")) {
 		t.Errorf("pinentry was asked to choose:\n%s", dialogs)
+	}
+}
+
+// Without a working PIN dialog nobody is asked to pick an account, by a sign-in
+// button or by autofill: the request goes back to the browser.
+func TestHostWithoutDialog(t *testing.T) {
+	d := deploy(t)
+	registerAccounts(t, d)
+	h := nativehost.Host{
+		Connect: func() (*dbus.Conn, error) { return dbus.Connect(d.bus) },
+		Dialogs: func() (prompt.Pinentry, error) { return prompt.Pinentry{}, errors.New("none") },
+	}
+	for _, command := range []string{"get", "conditional"} {
+		msg := `{"command":"` + command + `","origin":"https://` + rpID + `","options":{"challenge":"AAAA"}}`
+		in, send := io.Pipe() // stays open: closing it cancels
+		go func() {
+			_ = binary.Write(send, binary.NativeEndian, uint32(len(msg)))
+			_, _ = io.WriteString(send, msg)
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second) // ends a wait for an answer
+		var out bytes.Buffer
+		err := h.Serve(ctx, in, &out)
+		cancel()
+		_ = send.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		answer := out.Bytes()[4:] // after the length
+		if want := `{"error":{"name":"NotAllowedError"`; !bytes.HasPrefix(answer, []byte(want)) || !bytes.HasSuffix(answer, []byte(`"fallback":true}}`)) {
+			t.Errorf("%s: host answered %s, want NotAllowedError and a fallback", command, answer)
+		}
+	}
+}
+
+// A conditional request (autofill) shows nothing until the user picks an account from
+// the offer. Without a passkey there is no offer.
+func TestHostConditional(t *testing.T) {
+	d := deploy(t)
+	conditional := func(site string) string {
+		return `{"command":"conditional","origin":"https://` + site + `","options":{"challenge":"AAAA"}}`
+	}
+	registerAccounts(t, d)
+	program, log := fakes.Pinentry(t, t.TempDir(), pin)
+	answer := runHost(t, d, program, conditional(rpID), func(question []byte) string {
+		// The offer has the accounts, so that the panel can show them at once.
+		want := `{"offer":{"rpId":"` + rpID + `","rpName":"Example Shop","accounts":[` +
+			`{"userName":"alice","displayName":"Alice Liddell"},{"userName":"bob","displayName":""}]}}`
+		if string(question) != want {
+			t.Errorf("question %s\nwant     %s", question, want)
+		}
+
+		if dialogs, _ := os.ReadFile(log); bytes.Contains(dialogs, []byte("GETPIN")) {
+			t.Errorf("a dialog before the pick:\n%s", dialogs)
+		}
+
+		return `{"choice":1}`
+	})
+	if !bytes.HasPrefix(answer, []byte(`{"result":`)) {
+		t.Errorf("host answered %s, want a passkey", answer)
+	}
+
+	if dialogs, _ := os.ReadFile(log); !bytes.Contains(dialogs, []byte("Account: bob\n")) {
+		t.Errorf("the dialog does not name the chosen account:\n%s", dialogs)
+	}
+
+	program, _ = fakes.Pinentry(t, t.TempDir(), pin)
+	answer = runHost(t, d, program, conditional("other.example"), func(question []byte) string {
+		if bytes.Count(question, []byte("userName")) != 1 {
+			t.Errorf("question %s, want an offer of one account", question)
+		}
+
+		return `{"choice":0}`
+	})
+	if !bytes.HasPrefix(answer, []byte(`{"result":`)) {
+		t.Errorf("host answered %s, want a passkey", answer)
+	}
+
+	answer = runHost(t, d, program, conditional("empty.example")) // an offer fails the test
+	if !bytes.HasPrefix(answer, []byte(`{"error":{"name":"NotAllowedError"`)) {
+		t.Errorf("host answered %s, want NotAllowedError", answer)
+	}
+}
+
+// An offer can be picked from again: after a cancel, and while a PIN dialog is open,
+// which the new one replaces.
+func TestHostConditionalPickedAgain(t *testing.T) {
+	d := deploy(t)
+	registerAccounts(t, d)
+	program, log := fakes.Pinentry(t, t.TempDir(), "CANCEL", "HANG", pin)
+	h := nativehost.Host{
+		Connect: func() (*dbus.Conn, error) { return dbus.Connect(d.bus) },
+		Dialogs: func() (prompt.Pinentry, error) { return prompt.Pinentry{Program: program}, nil },
+	}
+	in, toHost := io.Pipe()
+	fromHost, out := io.Pipe()
+	defer func() { _ = toHost.Close() }()
+	send := func(msg string) {
+		_ = binary.Write(toHost, binary.NativeEndian, uint32(len(msg)))
+		_, _ = io.WriteString(toHost, msg)
+	}
+	receive := func() []byte {
+		var size uint32
+		if err := binary.Read(fromHost, binary.NativeEndian, &size); err != nil {
+			t.Fatal(err)
+		}
+
+		msg := make([]byte, size)
+		if _, err := io.ReadFull(fromHost, msg); err != nil {
+			t.Fatal(err)
+		}
+
+		return msg
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	go func() { _ = out.CloseWithError(h.Serve(ctx, in, out)) }()
+
+	send(`{"command":"conditional","origin":"https://` + rpID + `","options":{"challenge":"AAAA"}}`)
+	if msg := receive(); !bytes.HasPrefix(msg, []byte(`{"offer":`)) {
+		t.Fatalf("host sent %s, want an offer", msg)
+	}
+
+	for i, choice := range []string{`{"choice":0}`, `{"choice":0}`, `{"choice":1}`} {
+		send(choice)
+		for ctx.Err() == nil { // until this pick's dialog has taken its answer
+			if left, err := os.ReadFile(filepath.Join(filepath.Dir(program), "answers")); err == nil && bytes.Count(left, []byte("\n")) == 2-i {
+				break
+			}
+
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	if msg := receive(); !bytes.HasPrefix(msg, []byte(`{"result":`)) {
+		t.Errorf("host answered %s, want a passkey", msg)
+	}
+
+	dialogs, _ := os.ReadFile(log)
+	if a, b := bytes.Count(dialogs, []byte("Account: alice\n")), bytes.Count(dialogs, []byte("Account: bob\n")); a != 2 || b != 1 {
+		t.Errorf("%d dialogs for alice and %d for bob, want 2 and 1:\n%s", a, b, dialogs)
 	}
 }
 

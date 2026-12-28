@@ -32,23 +32,25 @@ Trust along the path: the page controls `page.js` completely and gains nothing b
 in `background.js` from the browser's `sender.origin`. Only top-level frames of the active tab are served, for requests
 that ask the user. One `signet-host` process runs per request. Closing the port, through `AbortSignal` or closing the tab,
 ends the host, which closes the dialog. A new `create` or `get` closes the one still open the same way, so one page
-shows one dialog: other extensions that wrap `navigator.credentials`, such as LastPass, can replay earlier calls next to
-the new one. The browser verifies the extension's identity against the host manifest.
+shows one dialog; so does picking an account from an autofill offer. Other extensions that wrap
+`navigator.credentials`, such as LastPass, can replay earlier calls next to the new one. The browser verifies the extension's identity against the host manifest.
 
 Fallback: the host marks errors where another authenticator may help: service not running, no PIN set, blocked, PIN
-lock no longer valid, no matching passkey, algorithm not supported, RP ID not allowed for the origin, user cancelled. `page.js` then calls the browser's original function, unless the
-page asked for `authenticatorAttachment: "platform"`, in which case the error is thrown. Conditional requests
-(autofill) and `cross-platform` requests always go to the browser, and so do requests whose first hint is
+lock no longer valid, no matching passkey, algorithm not supported, RP ID not allowed for the origin, user cancelled.
+`page.js` then calls the browser's original function. If the page asked for `authenticatorAttachment: "platform"`, the
+error is thrown instead, unless another extension is next in line (design.md, "Other extensions").
+Conditional requests (autofill) go to the browser and are also offered on the extension's toolbar button (design.md, "Autofill"); conditional
+`create` and `cross-platform` requests always go to the browser, and so do requests whose first hint is
 `security-key` or `hybrid`, unless the attachment is `platform`. Before any dialog, the host compares the site's
 algorithms with the `algorithms` the service reports in `GetInfo`; with none in common, the browser gets the request.
 
-Limits: no iframes, no autofill, no related origins. After a fallback the page's user activation may have expired in
-Firefox.
+Limits: no iframes, no entries in the browser's own autofill list, no related origins. After a fallback the page's user
+activation may have expired in Firefox.
 
 | | Chromium family (Chrome, Chromium, Brave) | Firefox |
 | --- | --- | --- |
 | Manifest | `manifest.chromium.json`, service worker, minimum version 116 | `manifest.firefox.json`, background script, minimum version 128 |
-| Extension identity | Fixed key in the manifest, so a fixed ID that `allowed_origins` of the host manifest names | `signet@davidanastasov.com`, named in `allowed_extensions` |
+| Extension identity | Fixed key in the manifest, so a fixed ID that `allowed_origins` of the host manifest names. The ID starts with `pp` on purpose (design.md, "Other extensions") | `signet@davidanastasov.com`, named in `allowed_extensions` |
 | Trusted connection check | A request from the extension to the origin fails on an untrusted certificate; needs host permission for `https://*/*` | `webRequest.getSecurityInfo` on the page's own response; needs `webRequest`, `webRequestBlocking` and host permission for `https://*/*` |
 | Host manifest location | `~/.config/<browser>/NativeMessagingHosts/` | `~/.mozilla/native-messaging-hosts/` |
 

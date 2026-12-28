@@ -147,3 +147,14 @@ h1 { margin: 0; font-size: 20px; font-weight: 650; }
 @media (prefers-reduced-motion: reduce) {
   .card { transition: none; }
 }
+
+/* Normally over before it shows: the text appears only after a moment, so that it does not flash. */
+#loading { display: none; margin: 0; text-align: center; color: var(--muted); }
+.loading #loading { display: block; animation: appear 0s 150ms both; }
+.loading .site { display: none; }
+@keyframes appear { from { visibility: hidden; } }
+
+/* The toolbar button's panel takes its size from the page, up to 600px high. */
+.panel, .panel body { height: auto; overflow: hidden; } /* the list scrolls, not the page */
+.panel body { width: 360px; min-height: 214px; align-content: start; grid-template-columns: minmax(0, 1fr); } /* as high as with one account */
+.panel main { max-height: 560px; padding: 20px 16px; }

@@ -8,7 +8,7 @@ import (
 )
 
 // Pinentry writes a pinentry stand-in to dir. Each dialog uses the next
-// answer: a PIN, or CANCEL. It returns the program and a log of
+// answer: a PIN, CANCEL, or HANG to stay open. It returns the program and a log of
 // everything sent to it.
 func Pinentry(t testing.TB, dir string, answers ...string) (program, log string) {
 	t.Helper()
@@ -29,6 +29,7 @@ while IFS= read -r line; do
 		sed -i 1d answers
 		case $answer in
 		CANCEL) echo "ERR 83886179 Operation cancelled <Pinentry>" ;;
+		HANG) exec sleep 60 ;;
 		*)
 			if [ -n "$answer" ]; then
 				printf 'D %s\n' "$(printf '%s' "$answer" | sed 's/%/%25/g')"

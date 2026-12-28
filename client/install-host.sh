@@ -12,6 +12,6 @@ manifest() { # file, key, value
 	echo "wrote $1"
 }
 for d in BraveSoftware/Brave-Browser chromium google-chrome; do
-	manifest "$HOME/.config/$d/NativeMessagingHosts/$name.json" allowed_origins "chrome-extension://eiebohocjemhlnklhcnbgajompkaopdb/"
+	manifest "$HOME/.config/$d/NativeMessagingHosts/$name.json" allowed_origins "chrome-extension://pphhfphhloaokbfbpfmlcbheffhajedf/"
 done
 manifest "$HOME/.mozilla/native-messaging-hosts/$name.json" allowed_extensions "signet@davidanastasov.com"
