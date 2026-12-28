@@ -240,11 +240,6 @@ type candidate struct {
 
 // find returns the credentials for a site, limited to a list of IDs if given.
 func (a *Authenticator) find(rpID string, rpIDHash [32]byte, ids [][]byte) ([]candidate, error) {
-	// A broken lock is reported here, before any account is offered or PIN asked for.
-	if err := a.keys.CheckLock(); err != nil {
-		return nil, err
-	}
-
 	stored, err := a.store.List(rpID)
 	if err != nil {
 		return nil, err
@@ -257,18 +252,27 @@ func (a *Authenticator) find(rpID string, rpIDHash [32]byte, ids [][]byte) ([]ca
 			continue
 		}
 
-		if a.keys.Owns(c.Key, rpIDHash) {
-			out = append(out, candidate{c.ID, c.Key, c.UserID, c.UserName, c.DisplayName, c.RPName})
-		}
+		out = append(out, candidate{c.ID, c.Key, c.UserID, c.UserName, c.DisplayName, c.RPName})
 	}
 
 	for _, id := range ids {
-		if key, ok := decodeWrappedID(id); ok && a.keys.Owns(key, rpIDHash) {
+		if key, ok := decodeWrappedID(id); ok {
 			out = append(out, candidate{id: id, key: key})
 		}
 	}
 
-	return out, nil
+	// Nothing to offer, as on most sites: leave the TPM alone.
+	if len(out) == 0 {
+		return nil, nil
+	}
+
+	// A broken lock is reported here, before any account is offered or PIN asked
+	// for, and before Owns, which could make it look as if there were no passkey.
+	if err := a.keys.CheckLock(); err != nil {
+		return nil, err
+	}
+
+	return slices.DeleteFunc(out, func(c candidate) bool { return !a.keys.Owns(c.key, rpIDHash) }), nil
 }
 
 func accountName(userName, displayName string) string {

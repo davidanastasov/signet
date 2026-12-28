@@ -124,6 +124,15 @@ func TestAttackRollback(t *testing.T) {
 		t.Fatalf("Find: want ErrLockInvalid, got %v, %v", found, err)
 	}
 
+	// With no passkey that could match, the lock and so the TPM are not asked at all.
+	if found, err := w.auth.Find("other.example", nil); err != nil || len(found) != 0 {
+		t.Fatalf("Find for a site without passkeys: %v, %v", found, err)
+	}
+
+	if found, err := w.auth.Find(rpID, [][]byte{[]byte("another authenticator's")}); err != nil || len(found) != 0 {
+		t.Fatalf("Find for another authenticator's passkey: %v, %v", found, err)
+	}
+
 	for _, p := range []string{pin, newPIN} {
 		w.pin = p
 		if _, err := w.login(t, a); !errors.Is(err, tpm.ErrLockInvalid) {

@@ -104,7 +104,8 @@ defined again, its first increment starts above every counter the TPM has delete
 - **A dead lock**: when E no longer matches `lock.json` (an old copy put back, a lost `lock.next.json`, or E
   incremented, deleted or defined again by someone else), nothing the user knows brings the passkeys back. `CheckLock`
   reads E without the PIN, and every call that needs the lock runs it first: `FindCredentials` fails with `LockInvalid`
-  before any account is offered or PIN asked for, and no attempt or signature counter is spent. `GetInfo` keeps
+  before any account is offered or PIN asked for, and no attempt or signature counter is spent. Only if no stored passkey
+  could match does it answer without asking the TPM. `GetInfo` keeps
   answering, with `lockValid` false, and `ListCredentials` still lists the passkeys. The native host hands the request
   back to the browser (fallback); the CLI names the fix, `sudo signet user reset USER`, which deletes E if it is still the
   user's and the folder, so a new PIN can be set (`TestInvalidLock` in `internal/service` and `internal/verify`).
