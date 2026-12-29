@@ -603,6 +603,29 @@ func TestHostFace(t *testing.T) {
 	}
 }
 
+// A face check for a page of another site opens no PIN dialog, so the window names the page.
+func TestHostFaceRelatedOrigin(t *testing.T) {
+	d := deployFace(t, "face-1")
+	program, log := fakes.Pinentry(t, t.TempDir(), pin)
+	msg := `{"command":"get","origin":"https://shop.test","options":{"challenge":"AAAA","rpId":"` + rpID + `"}}`
+	answer := runHost(t, d, program, msg,
+		func([]byte) string { return `{"origins":["https://shop.test"]}` },
+		func(q []byte) string {
+			if !bytes.Contains(q, []byte(`"site":"shop.test"`)) || !bytes.Contains(q, []byte(`"checking":true`)) {
+				t.Errorf("question %s does not name the page during the check", q)
+			}
+
+			return ""
+		})
+	if !bytes.HasPrefix(answer, []byte(`{"result":`)) {
+		t.Errorf("host answered %s, want a passkey", answer)
+	}
+
+	if dialogs, _ := os.ReadFile(log); bytes.Contains(dialogs, []byte("GETPIN")) {
+		t.Errorf("a PIN dialog was shown:\n%s", dialogs)
+	}
+}
+
 // While convenience is on, a registration asks how the passkey may be used,
 // and then takes the PIN either way.
 func TestHostCreateAsksKind(t *testing.T) {

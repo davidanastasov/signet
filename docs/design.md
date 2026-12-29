@@ -375,7 +375,10 @@ Google's list.
 - Any failure is `SecurityError` and goes to the browser, as before. The PIN dialog and the account chooser name both sites:
   the RP ID and "Requested by" the page. `clientDataJSON` has the page's real origin, and the TPM policy is unchanged.
 
-What this weakens: a hacked site on the list can ask for the owner's passkeys; whoever can place a file at that path on
+A "PIN or face" passkey opens no PIN dialog, so there the camera window names both sites (`TestHostFaceRelatedOrigin`).
+
+What this weakens: a hacked site on the list can ask for the owner's passkeys, and for a "PIN or face" one a face in front
+of the camera is enough; whoever can place a file at that path on
 the RP ID's domain can add an origin; and a page, also in a background tab through autofill, can make the extension send
 requests to domains it names, on the local network too, without seeing the answers.
 
