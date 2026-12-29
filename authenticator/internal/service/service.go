@@ -6,6 +6,8 @@ package service
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -30,6 +32,12 @@ type Service struct {
 	root string // one folder per user ID below this
 	// uidOf returns the user ID of a bus connection. Tests replace it.
 	uidOf func(sender string) (uint32, error)
+	// check asks signet-verify whether the user is there; present, whether their
+	// desktop session is in use. Tests replace both.
+	check   func(ctx context.Context, uid uint32) (bool, error)
+	present func(uid uint32) error
+
+	checks sync.Mutex // one biometric check at a time; taken before mu
 
 	mu   sync.Mutex // one operation at a time; the TPM is serial anyway
 	last time.Time  // end of the last call, for the idle exit
@@ -43,6 +51,13 @@ func New(dev *tpm.TPM, root string) *Service {
 // Serve exports the service on conn and takes its name.
 func (s *Service) Serve(conn *dbus.Conn) error {
 	s.uidOf = func(sender string) (uint32, error) { return callerUID(conn, sender) }
+	socket := verifySocket
+	s.present = func(uid uint32) error { return atMachine(conn, uid) }
+	if test := testVerifySocket(); test != "" {
+		socket, s.present = test, func(uint32) error { return nil }
+	}
+
+	s.check = func(ctx context.Context, uid uint32) (bool, error) { return askVerifier(ctx, socket, uid) }
 	if err := conn.ExportMethodTable(s.methods(), dbusapi.Path, dbusapi.Interface); err != nil {
 		return err
 	}
@@ -66,17 +81,19 @@ func (s *Service) Serve(conn *dbus.Conn) error {
 // methods are the calls of the interface.
 func (s *Service) methods() map[string]any {
 	return map[string]any{
-		"GetInfo":          s.getInfo,
-		"GetTPMConfig":     s.getTPMConfig,
-		"FindCredentials":  s.findCredentials,
-		"MakeCredential":   s.makeCredential,
-		"GetAssertion":     s.getAssertion,
-		"SetPIN":           s.setPIN,
-		"ChangePIN":        s.changePIN,
-		"ListCredentials":  s.listCredentials,
-		"Unblock":          s.unblock,
-		"DeleteCredential": s.deleteCredential,
-		"Reset":            s.reset,
+		"GetInfo":                s.getInfo,
+		"GetAssertionWithoutPIN": s.getAssertionWithoutPIN,
+		"SetConvenience":         s.setConvenience,
+		"GetTPMConfig":           s.getTPMConfig,
+		"FindCredentials":        s.findCredentials,
+		"MakeCredential":         s.makeCredential,
+		"GetAssertion":           s.getAssertion,
+		"SetPIN":                 s.setPIN,
+		"ChangePIN":              s.changePIN,
+		"ListCredentials":        s.listCredentials,
+		"Unblock":                s.unblock,
+		"DeleteCredential":       s.deleteCredential,
+		"Reset":                  s.reset,
 	}
 }
 
@@ -97,7 +114,8 @@ func (s *Service) WaitIdle(conn *dbus.Conn, idle time.Duration) {
 
 	_, _ = conn.ReleaseName(dbusapi.Name)
 	time.Sleep(time.Second)
-	s.mu.Lock() // not released: the process exits
+	s.checks.Lock() // a check under way may still sign
+	s.mu.Lock()     // not released: the process exits
 }
 
 // callerUID asks the bus who is calling. The answer comes from the kernel, so a
@@ -167,6 +185,9 @@ func dbusError(err error) *dbus.Error {
 		{webauthn.ErrInvalidRequest, "InvalidRequest"},
 		{webauthn.ErrNotVerified, "InvalidRequest"},
 		{verify.ErrNoPIN, "PinNotSet"},
+		{verify.ErrNotArmed, "PinNeeded"},
+		{verify.ErrConvenienceOff, "InvalidRequest"},
+		{errCheckFailed, "VerificationFailed"},
 		{verify.ErrBlocked, "Blocked"},
 		{store.ErrPINExists, "PinExists"},
 		{tpm.ErrWrongPIN, "PinInvalid"},
@@ -210,6 +231,11 @@ func (s *Service) getInfo(sender dbus.Sender) (out map[string]dbus.Variant, derr
 			return err
 		}
 
+		on, armed, err := u.vault.Convenience()
+		if err != nil {
+			return err
+		}
+
 		// Only a lock proven dead counts; GetInfo must keep working to report it.
 		lockValid := !errors.Is(u.vault.CheckLock(), tpm.ErrLockInvalid)
 		out = map[string]dbus.Variant{
@@ -219,6 +245,8 @@ func (s *Service) getInfo(sender dbus.Sender) (out map[string]dbus.Variant, derr
 			"blocked":          dbus.MakeVariant(blocked),
 			"triesLeft":        dbus.MakeVariant(uint32(left)), //nolint:gosec // 0 to MaxFailures
 			"lockValid":        dbus.MakeVariant(lockValid),
+			"convenience":      dbus.MakeVariant(on),
+			"convenienceArmed": dbus.MakeVariant(armed),
 			"residentKey":      dbus.MakeVariant(true),
 			"userVerification": dbus.MakeVariant(true),
 		}
@@ -261,14 +289,25 @@ func (s *Service) getTPMConfig() (map[string]dbus.Variant, *dbus.Error) {
 func (s *Service) findCredentials(sender dbus.Sender, rpID string, allow [][]byte) (out []map[string]dbus.Variant, derr *dbus.Error) {
 	derr = s.serve("FindCredentials", sender, func(u *user) error {
 		found, err := u.auth.Find(rpID, allow)
+		if err != nil {
+			return err
+		}
+
+		_, armed, err := u.vault.Convenience()
 		out = []map[string]dbus.Variant{}
 		for _, a := range found {
+			methods := []string{"pin"}
+			if armed && a.Convenience {
+				methods = append(methods, "biometric")
+			}
+
 			out = append(out, map[string]dbus.Variant{
 				"credentialId":    dbus.MakeVariant(a.CredentialID),
 				"account":         dbus.MakeVariant(a.Name),
 				"userName":        dbus.MakeVariant(a.UserName),
 				"userDisplayName": dbus.MakeVariant(a.DisplayName),
 				"rpName":          dbus.MakeVariant(a.RPName),
+				"methods":         dbus.MakeVariant(methods),
 			})
 		}
 
@@ -296,6 +335,7 @@ func (s *Service) makeCredential(sender dbus.Sender, request map[string]dbus.Var
 			ResidentKey:    get[bool](&d, "residentKey", false),
 			Algorithms:     get[[]int64](&d, "algorithms", true),
 			ExcludeList:    get[[][]byte](&d, "excludeList", false),
+			Convenience:    get[bool](&d, "convenience", false),
 		}
 		if d.err != nil {
 			return d.err
@@ -331,14 +371,9 @@ func (s *Service) getAssertion(sender dbus.Sender, request map[string]dbus.Varia
 	}
 
 	derr = s.serve("GetAssertion", sender, func(u *user) error {
-		d := decoder{in: request}
-		req := webauthn.GetAssertionRequest{
-			RPID:           get[string](&d, "rpId", true),
-			ClientDataHash: d.hash("clientDataHash"),
-			CredentialID:   get[[]byte](&d, "credentialId", true),
-		}
-		if d.err != nil {
-			return d.err
+		req, err := assertionRequest(request)
+		if err != nil {
+			return err
 		}
 
 		rsp, err := u.auth.GetAssertion(req, pin)
@@ -346,19 +381,36 @@ func (s *Service) getAssertion(sender dbus.Sender, request map[string]dbus.Varia
 			return err
 		}
 
-		out = map[string]dbus.Variant{
-			"credentialId": dbus.MakeVariant(rsp.CredentialID),
-			"authData":     dbus.MakeVariant(rsp.AuthData),
-			"signature":    dbus.MakeVariant(rsp.Signature),
-		}
-		if rsp.UserHandle != nil {
-			out["userHandle"] = dbus.MakeVariant(rsp.UserHandle)
-		}
+		out = assertionAnswer(rsp)
 
 		return nil
 	})
 
 	return out, derr
+}
+
+func assertionRequest(request map[string]dbus.Variant) (webauthn.GetAssertionRequest, error) {
+	d := decoder{in: request}
+	req := webauthn.GetAssertionRequest{
+		RPID:           get[string](&d, "rpId", true),
+		ClientDataHash: d.hash("clientDataHash"),
+		CredentialID:   get[[]byte](&d, "credentialId", true),
+	}
+
+	return req, d.err
+}
+
+func assertionAnswer(rsp *webauthn.GetAssertionResponse) map[string]dbus.Variant {
+	out := map[string]dbus.Variant{
+		"credentialId": dbus.MakeVariant(rsp.CredentialID),
+		"authData":     dbus.MakeVariant(rsp.AuthData),
+		"signature":    dbus.MakeVariant(rsp.Signature),
+	}
+	if rsp.UserHandle != nil {
+		out["userHandle"] = dbus.MakeVariant(rsp.UserHandle)
+	}
+
+	return out
 }
 
 func (s *Service) setPIN(sender dbus.Sender, pinFD dbus.UnixFD) *dbus.Error {
@@ -391,6 +443,7 @@ func (s *Service) listCredentials(sender dbus.Sender) (out []map[string]dbus.Var
 				"userName":        dbus.MakeVariant(c.UserName),
 				"userDisplayName": dbus.MakeVariant(c.DisplayName),
 				"created":         dbus.MakeVariant(c.Created.Unix()),
+				"convenience":     dbus.MakeVariant(u.vault.AllowsConvenience(c.Key, sha256.Sum256([]byte(c.RPID)))),
 			})
 		}
 

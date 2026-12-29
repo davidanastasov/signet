@@ -29,6 +29,14 @@
       <arg name="pin" type="h" direction="in"></arg>
       <arg name="response" type="a{sv}" direction="out"></arg>
     </method>
+    <method name="GetAssertionWithoutPIN">
+      <arg name="request" type="a{sv}" direction="in"></arg>
+      <arg name="response" type="a{sv}" direction="out"></arg>
+    </method>
+    <method name="SetConvenience">
+      <arg name="on" type="b" direction="in"></arg>
+      <arg name="pin" type="h" direction="in"></arg>
+    </method>
     <method name="SetPIN">
       <arg name="pin" type="h" direction="in"></arg>
     </method>

@@ -1,0 +1,6 @@
+#%PAM-1.0
+# Who may sign in with a passkey without the PIN, while convenience is on.
+# signet-verify refuses any module that asks for typed input, so a password
+# never works here. Keep pam_deny last, and do not include other stacks.
+auth  sufficient  pam_howdy.so
+auth  required    pam_deny.so

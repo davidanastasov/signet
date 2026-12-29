@@ -19,9 +19,11 @@ const maxTries = 3
 type Ceremony struct {
 	Register bool
 	Delete   bool
-	RPID     string
-	Site     string // the site that asks, if it is only related to the RP ID
-	Account  string // may be empty
+	// Convenience is "on" or "off" when that is what the PIN is for. No RPID then.
+	Convenience string
+	RPID        string
+	Site        string // the site that asks, if it is only related to the RP ID
+	Account     string // may be empty
 }
 
 // Verify asks for the PIN and passes it to try, again while try returns
@@ -37,6 +39,10 @@ func Verify(ctx context.Context, dialogs Pinentry, c Ceremony, try func(pin stri
 	}
 
 	d := Dialog{Description: verb + " " + Clean(c.RPID), OK: button}
+	if c.Convenience != "" {
+		d = Dialog{Description: "Turn " + c.Convenience + " signing in without the PIN", OK: "Turn " + c.Convenience}
+	}
+
 	if c.Site != "" {
 		d.Description += "\nRequested by " + Clean(c.Site)
 	}

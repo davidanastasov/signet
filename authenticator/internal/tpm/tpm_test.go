@@ -39,7 +39,7 @@ func setup(t *testing.T) (*tpmtest.SWTPM, *tpm.TPM, *tpm.Lock, *tpm.Wrapped, *ec
 		t.Fatal(err)
 	}
 
-	key, pub, err := dev.NewKey(pin, rpA)
+	key, pub, err := dev.NewKey(pin, rpA, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestSignatureVerifies(t *testing.T) {
 
 func TestKeysAreDistinct(t *testing.T) {
 	_, dev, pin, _, pub := setup(t)
-	_, pub2, err := dev.NewKey(pin, rpA)
+	_, pub2, err := dev.NewKey(pin, rpA, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -29,7 +29,7 @@ func lockWithKey(t *testing.T, auth []byte) (*tpmtest.SWTPM, *TPM, *Lock, *Wrapp
 	}
 
 	rp := sha256.Sum256([]byte("a.example"))
-	key, _, err := dev.NewKey(l, rp)
+	key, _, err := dev.NewKey(l, rp, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +263,7 @@ func TestAttackKeptLoaded(t *testing.T) {
 	}
 
 	// Made after the change, so it names the same A.
-	later, _, err := dev.NewKey(rotated, rp)
+	later, _, err := dev.NewKey(rotated, rp, false)
 	if err != nil {
 		t.Fatal(err)
 	}

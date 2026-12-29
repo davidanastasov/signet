@@ -60,88 +60,44 @@ func (h *Host) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			}
 		}
 	}()
-	ext := extension{out: out, replies: replies}
+	w := &window{out, replies}
 
 	var req Request
 	var rsp Response
 	if err := json.Unmarshal(msg, &req); err != nil {
 		rsp.Error = toError(fmt.Errorf("%w: %w", errType, err))
-	} else if rsp.Result, err = h.handle(ctx, req, ext); err != nil {
+	} else if rsp.Result, err = h.handle(ctx, req, w); err != nil {
 		rsp.Error = toError(err)
 	}
 
 	return writeMessage(out, rsp)
 }
 
-// extension is the other end of the port, for questions before the answer.
-type extension struct {
-	out     io.Writer
-	replies <-chan []byte
-}
-
-func (e extension) ask(ctx context.Context, q Question) (Answer, error) {
-	if err := writeMessage(e.out, q); err != nil {
-		return Answer{}, err
-	}
-
-	return e.answer(ctx)
-}
-
-func (e extension) answer(ctx context.Context) (a Answer, err error) {
-	select {
-	case m := <-e.replies:
-		if err := json.Unmarshal(m, &a); err != nil {
-			return a, fmt.Errorf("%w: %w", errType, err)
-		}
-
-		return a, nil
-	case <-ctx.Done():
-		return a, ctx.Err()
-	}
-}
-
-// account returns the answer's index into n accounts. It takes the results of ask or answer.
-func account(n int, a Answer, err error) (int, error) {
-	if err != nil {
-		return 0, err
-	}
-
-	if a.Choice == nil {
-		return 0, prompt.ErrCancelled
-	}
-
-	if *a.Choice < 0 || *a.Choice >= n {
-		return 0, fmt.Errorf("%w: no account %d", errType, *a.Choice)
-	}
-
-	return *a.Choice, nil
-}
-
 // allowedRPID returns the RP ID the page may use. If the page may use it only
 // because the RP ID's own site lists it as related, site names the page, to be
 // shown to the user.
-func allowedRPID(ctx context.Context, ext extension, origin, rpID string) (id, site string, err error) {
+func allowedRPID(ctx context.Context, w *window, origin, rpID string) (id, site string, err error) {
 	id, err = checkRPID(origin, rpID)
 	if !errors.Is(err, errOtherSite) {
 		return id, "", err
 	}
 
-	a, err := ext.ask(ctx, Question{Related: &RelatedRequest{RPID: rpID}})
-	if err != nil || !isRelated(origin, a.Origins) {
+	list, err := w.related(ctx, rpID)
+	if err != nil || !isRelated(origin, list) {
 		return "", "", errSecurity
 	}
 
 	return rpID, strings.TrimPrefix(origin, "https://"), nil
 }
 
-func (h *Host) handle(ctx context.Context, req Request, ext extension) (any, error) {
+func (h *Host) handle(ctx context.Context, req Request, w *window) (any, error) {
 	switch req.Command {
 	case "info":
 		return h.info(ctx)
 	case "create":
-		return h.create(ctx, req, ext)
+		return h.create(ctx, req, w)
 	case "get", "conditional":
-		return h.get(ctx, req, ext)
+		return h.get(ctx, req, w)
 	}
 
 	return nil, fmt.Errorf("%w: unknown command", errType)
@@ -162,7 +118,7 @@ func (h *Host) info(ctx context.Context) (any, error) {
 	return map[string]any{"pinSet": info.PINSet}, nil
 }
 
-func (h *Host) create(ctx context.Context, req Request, ext extension) (any, error) {
+func (h *Host) create(ctx context.Context, req Request, w *window) (any, error) {
 	var opt createOptions
 	if err := json.Unmarshal(req.Options, &opt); err != nil {
 		return nil, fmt.Errorf("%w: %w", errType, err)
@@ -172,7 +128,7 @@ func (h *Host) create(ctx context.Context, req Request, ext extension) (any, err
 		return nil, fmt.Errorf("%w: challenge or user ID", errType)
 	}
 
-	rpID, site, err := allowedRPID(ctx, ext, req.Origin, opt.RP.ID)
+	rpID, site, err := allowedRPID(ctx, w, req.Origin, opt.RP.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -231,6 +187,17 @@ func (h *Host) create(ctx context.Context, req Request, ext extension) (any, err
 		account = opt.User.DisplayName
 	}
 
+	if info.Convenience {
+		q := chooseRequest(rpID, site, []dbusapi.Account{{UserName: opt.User.Name, DisplayName: opt.User.DisplayName, RPName: opt.RP.Name, Biometric: true}})
+		q.Create = true
+		answer, err := w.ask(ctx, Question{Choose: &q})
+		if err != nil {
+			return nil, err
+		}
+
+		request.Convenience = answer.Method == methodBiometric
+	}
+
 	var reg *dbusapi.Registration
 	ceremony := prompt.Ceremony{Register: true, RPID: rpID, Site: site, Account: account}
 	err = prompt.Verify(ctx, dialogs, ceremony, func(pin string) (err error) {
@@ -260,7 +227,7 @@ func (h *Host) create(ctx context.Context, req Request, ext extension) (any, err
 	return cred, nil
 }
 
-func (h *Host) get(ctx context.Context, req Request, ext extension) (any, error) {
+func (h *Host) get(ctx context.Context, req Request, w *window) (any, error) {
 	var opt getOptions
 	if err := json.Unmarshal(req.Options, &opt); err != nil {
 		return nil, fmt.Errorf("%w: %w", errType, err)
@@ -270,7 +237,7 @@ func (h *Host) get(ctx context.Context, req Request, ext extension) (any, error)
 		return nil, fmt.Errorf("%w: challenge", errType)
 	}
 
-	rpID, site, err := allowedRPID(ctx, ext, req.Origin, opt.RPID)
+	rpID, site, err := allowedRPID(ctx, w, req.Origin, opt.RPID)
 	if err != nil {
 		return nil, err
 	}
@@ -304,56 +271,110 @@ func (h *Host) get(ctx context.Context, req Request, ext extension) (any, error)
 		return nil, err
 	}
 
-	accounts := chooseRequest(rpID, site, found)
-	sign := func(ctx context.Context, choice int) (any, error) {
-		return h.sign(ctx, c, dialogs, rpID, site, found[choice], clientData)
+	q := chooseRequest(rpID, site, found)
+	hash := sha256.Sum256(clientData)
+	request := func(choice int) dbusapi.GetAssertionRequest {
+		return dbusapi.GetAssertionRequest{RPID: rpID, ClientDataHash: hash[:], CredentialID: found[choice].CredentialID}
 	}
-	if req.Command == "conditional" {
-		return offer(ctx, ext, accounts, sign)
+	withPIN := func(ctx context.Context, choice int) (got *dbusapi.Assertion, err error) {
+		err = prompt.Verify(ctx, dialogs, prompt.Ceremony{RPID: rpID, Site: site, Account: found[choice].Name}, func(pin string) (err error) {
+			got, err = c.GetAssertion(ctx, request(choice), pin)
+			return err
+		})
+
+		return got, err
 	}
 
-	choice := 0
-	if len(found) > 1 {
-		a, err := ext.ask(ctx, Question{Choose: &accounts})
-		if choice, err = account(len(found), a, err); err != nil {
+	if req.Command == "conditional" {
+		// shortcut: autofill always takes the PIN, until the button's panel can show a face check.
+		for i := range q.Accounts {
+			q.Accounts[i].Biometric = false
+		}
+
+		got, err := offer(ctx, w, q, withPIN)
+		if err != nil {
 			return nil, err
 		}
+
+		return signed(got, clientData), nil
 	}
 
-	return sign(ctx, choice)
+	choice, method := 0, methodPIN
+	switch {
+	case len(found) > 1:
+		answer, err := w.ask(ctx, Question{Choose: &q})
+		if err != nil {
+			return nil, err
+		}
+
+		choice, method = *answer.Choice, answer.Method
+	case found[0].Biometric:
+		q.Checking = true
+		if err := w.send(Question{Choose: &q}); err != nil {
+			return nil, err
+		}
+
+		method = methodBiometric
+	}
+
+	for method == methodBiometric {
+		got, err := h.withoutPIN(ctx, w, q, request(choice))
+		if got != nil {
+			return signed(got, clientData), nil
+		}
+
+		if err == nil {
+			break // the PIN
+		}
+
+		if !errors.Is(err, errBack) {
+			return nil, err
+		}
+
+		answer, err := w.answer(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+
+		choice, method = *answer.Choice, answer.Method
+	}
+
+	got, err := withPIN(ctx, choice)
+	if err != nil {
+		return nil, err
+	}
+
+	return signed(got, clientData), nil
 }
 
 // offer shows nothing until the user picks an account. The offer stands until a
 // sign-in succeeds: after a cancel or wrong PINs the user can pick again, and a pick
 // while the PIN dialog is open replaces it.
-func offer(ctx context.Context, ext extension, q ChooseRequest, sign func(context.Context, int) (any, error)) (any, error) {
-	n := len(q.Accounts)
-	a, err := ext.ask(ctx, Question{Offer: &q})
-	choice, err := account(n, a, err)
+func offer(ctx context.Context, w *window, q ChooseRequest, sign func(context.Context, int) (*dbusapi.Assertion, error)) (*dbusapi.Assertion, error) {
+	a, err := w.ask(ctx, Question{Offer: &q})
 	for err == nil {
 		signing, stop := context.WithCancel(ctx)
-		next, nextErr := 0, error(nil)
+		var next Answer
+		var nextErr error
 		listened := make(chan struct{})
 		go func() {
 			defer close(listened)
 			defer stop()
-			a, err := ext.answer(signing)
-			next, nextErr = account(n, a, err)
+			next, nextErr = w.answer(signing, q)
 		}()
-		cred, signErr := sign(signing, choice)
+		got, signErr := sign(signing, *a.Choice)
 		stop()
 		<-listened
 		if signErr == nil {
-			return cred, nil
+			return got, nil
 		}
 
 		var wrong dbusapi.WrongPIN
 		switch {
 		case nextErr == nil:
-			choice = next
+			a = next
 		case errors.Is(signErr, prompt.ErrCancelled), errors.As(signErr, &wrong):
-			a, err = ext.answer(ctx)
-			choice, err = account(n, a, err)
+			a, err = w.answer(ctx, q)
 		default:
 			return nil, signErr
 		}
@@ -362,20 +383,8 @@ func offer(ctx context.Context, ext extension, q ChooseRequest, sign func(contex
 	return nil, err
 }
 
-// sign asks for the PIN and signs with one passkey.
-func (h *Host) sign(ctx context.Context, c *dbusapi.Client, dialogs prompt.Pinentry, rpID, site string, account dbusapi.Account, clientData []byte) (any, error) {
-	hash := sha256.Sum256(clientData)
-	request := dbusapi.GetAssertionRequest{RPID: rpID, ClientDataHash: hash[:], CredentialID: account.CredentialID}
-	var got *dbusapi.Assertion
-	ceremony := prompt.Ceremony{RPID: rpID, Site: site, Account: account.Name}
-	err := prompt.Verify(ctx, dialogs, ceremony, func(pin string) (err error) {
-		got, err = c.GetAssertion(ctx, request, pin)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-
+// signed is the answer to the page.
+func signed(got *dbusapi.Assertion, clientData []byte) any {
 	a := assertion{ClientData: clientData, AuthData: got.AuthData, Signature: got.Signature}
 	if got.UserHandle != nil {
 		u := b64(got.UserHandle)
@@ -385,7 +394,7 @@ func (h *Host) sign(ctx context.Context, c *dbusapi.Client, dialogs prompt.Pinen
 	return credential{
 		ID: got.CredentialID, RawID: got.CredentialID, Type: "public-key", Attachment: "platform",
 		Response: a, Extensions: map[string]any{},
-	}, nil
+	}
 }
 
 // The names come from websites: cleaned as for the PIN dialog.
@@ -400,6 +409,8 @@ func chooseRequest(rpID, site string, found []dbusapi.Account) ChooseRequest {
 		if f.UserName == "" && f.DisplayName == "" {
 			q.Accounts[i].UserName = prompt.Clean(f.Name) // a service that sends only the account name
 		}
+
+		q.Accounts[i].Biometric = f.Biometric
 	}
 
 	return q

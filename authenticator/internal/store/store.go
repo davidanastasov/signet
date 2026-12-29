@@ -34,11 +34,14 @@ type Credential struct {
 }
 
 // Lock is lock.json: everything needed to check a PIN, except the PIN and the
-// TPM. It is written only at setup and at a PIN change.
+// TPM. It is written at setup, at a PIN change, and when convenience is armed.
 type Lock struct {
 	Lock       tpm.Lock `json:"lock"`
 	Salt       []byte   `json:"salt"`
 	Iterations int      `json:"iterations"`
+	// Convenience is the user's choice; what the TPM enforces is who has the
+	// convenience object's value.
+	Convenience bool `json:"convenience"`
 }
 
 // Pending is lock.next.json: a PIN change saved before the TPM's epoch counter
@@ -68,6 +71,13 @@ type lockJSON struct {
 		Salt       []byte `json:"salt"`
 		Iterations int    `json:"iterations"`
 	} `json:"pin"`
+	Convenience *convenienceJSON `json:"convenience,omitempty"`
+}
+
+// convenienceJSON is C. It stays when convenience is off: passkeys name it.
+type convenienceJSON struct {
+	tpm.Wrapped
+	On bool `json:"on"`
 }
 
 func (l Lock) MarshalJSON() ([]byte, error) {
@@ -75,6 +85,9 @@ func (l Lock) MarshalJSON() ([]byte, error) {
 	j.SRKName, j.Parent = l.Lock.SRKName, l.Lock.Parent
 	j.Epoch = epochJSON{l.Lock.Handle, l.Lock.EpochName, l.Lock.Epoch}
 	j.PIN.Wrapped, j.PIN.Salt, j.PIN.Iterations = l.Lock.PIN, l.Salt, l.Iterations
+	if l.Lock.Conv != nil {
+		j.Convenience = &convenienceJSON{*l.Lock.Conv, l.Convenience}
+	}
 
 	return json.Marshal(j)
 }
@@ -92,6 +105,9 @@ func (l *Lock) UnmarshalJSON(data []byte) error {
 		},
 		Salt: j.PIN.Salt, Iterations: j.PIN.Iterations,
 	}
+	if c := j.Convenience; c != nil {
+		l.Lock.Conv, l.Convenience = &c.Wrapped, c.On
+	}
 
 	return nil
 }
@@ -106,12 +122,21 @@ type pendingJSON struct {
 		Salt       []byte `json:"salt"`
 		Iterations int    `json:"iterations"`
 	} `json:"pin"`
+	Convenience *movedJSON `json:"convenience,omitempty"`
+}
+
+type movedJSON struct {
+	Duplicate []byte `json:"duplicate"`
+	Seed      []byte `json:"seed"`
 }
 
 func (p Pending) MarshalJSON() ([]byte, error) {
 	var j pendingJSON
 	j.Epoch.Value, j.Parent = p.Epoch, p.Parent
 	j.PIN.Duplicate, j.PIN.Seed, j.PIN.Salt, j.PIN.Iterations = p.Duplicate, p.Seed, p.Salt, p.Iterations
+	if p.ConvDuplicate != nil {
+		j.Convenience = &movedJSON{p.ConvDuplicate, p.ConvSeed}
+	}
 
 	return json.Marshal(j)
 }
@@ -127,6 +152,9 @@ func (p *Pending) UnmarshalJSON(data []byte) error {
 		Salt:       j.PIN.Salt,
 		Iterations: j.PIN.Iterations,
 	}
+	if c := j.Convenience; c != nil {
+		p.ConvDuplicate, p.ConvSeed = c.Duplicate, c.Seed
+	}
 
 	return nil
 }
@@ -139,6 +167,8 @@ type state struct {
 	Counters map[string]uint32 `json:"counters,omitempty"`
 	// Failures counts wrong PINs in a row, for the per-user limit.
 	Failures int `json:"failures,omitempty"`
+	// BiometricFailures counts failed face or fingerprint checks in a row.
+	BiometricFailures int `json:"biometricFailures,omitempty"`
 }
 
 // Store is a directory holding the state. Every call reads the file again under
@@ -153,6 +183,9 @@ func Open(dir string) (*Store, error) {
 
 	return &Store{dir}, nil
 }
+
+// Dir is the folder.
+func (s *Store) Dir() string { return s.dir }
 
 // Root is the folder holding every user's state: systemd's StateDirectory, or
 // SIGNET_STATE.
@@ -412,14 +445,27 @@ func counterKey(credentialID []byte) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// Failures returns the number of wrong PINs in a row.
-func (s *Store) Failures() (n int, err error) {
+// Failures returns the numbers of wrong PINs and failed biometric checks in a row.
+func (s *Store) Failures() (pins, checks int, err error) {
 	err = s.locked(func(st *state) (bool, error) {
-		n = st.Failures
+		pins, checks = st.Failures, st.BiometricFailures
 		return false, nil
 	})
 
-	return n, err
+	return pins, checks, err
+}
+
+// BiometricResult counts a failed biometric check, or clears the count.
+func (s *Store) BiometricResult(passed bool) error {
+	return s.locked(func(st *state) (bool, error) {
+		save := !passed || st.BiometricFailures != 0
+		st.BiometricFailures++
+		if passed {
+			st.BiometricFailures = 0
+		}
+
+		return save, nil
+	})
 }
 
 // RecordFailure counts a wrong PIN and returns the new count.
@@ -434,11 +480,11 @@ func (s *Store) RecordFailure() (n int, err error) {
 	return n, err
 }
 
-// ResetFailures clears the count, after a right PIN or an unblock.
+// ResetFailures clears both counts, after a right PIN or an unblock.
 func (s *Store) ResetFailures() error {
 	return s.locked(func(st *state) (bool, error) {
-		save := st.Failures != 0
-		st.Failures = 0
+		save := st.Failures != 0 || st.BiometricFailures != 0
+		st.Failures, st.BiometricFailures = 0, 0
 
 		return save, nil
 	})

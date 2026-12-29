@@ -10,7 +10,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import { deploy, main, network, pick, pin, trustedKeys, until } from "./lib.mjs";
+import { deploy, main, network, pick, pin, sleep, trustedKeys, until } from "./lib.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "signet-related-"));
 process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
@@ -85,7 +85,7 @@ const get = (rpId) => `navigator.credentials.get({publicKey: {rpId: "${rpId}", c
 const autofill = (rpId) => `(window.outcome = null, void navigator.credentials.get({mediation: "conditional", publicKey: {rpId: "${rpId}", challenge: new Uint8Array(32)}})
   .then((c) => (outcome = c.type), (e) => (outcome = e.name)))`;
 
-await main((name) => deploy(name, async ({ home, daemon, answers, open, browser }) => {
+await main((name) => deploy(name, async ({ home, env, bin, daemon, answers, open, browser }) => {
   const ok = (what) => console.log(`${name}: ok: ${what}`);
   await browser.clickThrough("https://untrusted.test/"); // the exception stays for the session
   await open("https://rp.test/"); // sets a cookie, which the request for the list must not send
@@ -114,6 +114,28 @@ await main((name) => deploy(name, async ({ home, daemon, answers, open, browser 
   await browser.chooser(pick("alice"));
   await ends("public-key");
   ok("a listed origin signs in through autofill");
+
+  // With a face there is no PIN dialog to name both sites: the window does it. The new passkey replaces the first one.
+  answers(pin);
+  execFileSync(join(bin, "signet"), ["convenience", "on"], { env });
+  const requester = `(() => {
+    const line = document.getElementById("requester");
+    if (line.hidden || (document.getElementById("checking").hidden && !document.querySelector(".card"))) return null;
+    const shown = { line: line.textContent, height: outerHeight, fits: document.documentElement.scrollHeight <= innerHeight };
+    CLICK
+    return JSON.stringify(shown);
+  })()`;
+  answers(pin);
+  const creating = page(create("rp.test"));
+  assert.equal((await browser.chooser(requester.replace("CLICK", 'setTimeout(() => document.querySelector(".card").click(), 50);'))).line, "Requested by page.test");
+  assert.equal(await creating, "https://page.test");
+  const pins = dialogs().length;
+  const signing = page(get("rp.test"));
+  assert.deepEqual(await browser.chooser(requester.replace("CLICK", "")), { line: "Requested by page.test", height: 516, fits: true });
+  assert.equal(await signing, "https://page.test");
+  assert.equal(dialogs().length, pins, "a PIN dialog was shown");
+  await sleep(1500); // the checkmark
+  ok("a listed origin signs in with a face, and the window names both sites");
 
   // Attachment "platform" keeps a refused request from the browser's own WebAuthn, so the error is the host's.
   const refused = async (what, rpId) => {

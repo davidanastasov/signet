@@ -1,0 +1,41 @@
+# One face check, started by signet-verify.socket. It holds the camera and has
+# no access to the TPM or to Signet's state.
+[Unit]
+Description=Signet face check
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/local/bin/signet-verify
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=30
+
+# Root without capabilities: it owns Howdy's models and the camera node, so
+# neither needs new permissions, and it can do little else.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+DevicePolicy=closed
+DeviceAllow=char-video4linux rw
+InaccessiblePaths=-/var/lib/signet
+
+LimitCORE=0
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

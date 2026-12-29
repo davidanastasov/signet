@@ -31,6 +31,8 @@ type Authenticator struct {
 	mu       sync.Mutex
 	creds    []credential
 	failures int
+	conv     bool // convenience is on, and always armed
+	face     string
 	broken   bool // the lock can never be used again, as after a rollback
 }
 
@@ -42,7 +44,22 @@ func (a *Authenticator) BreakLock() {
 	a.broken = true
 }
 
+// Answers of the biometric check, for SetFace.
+const (
+	FacePasses = "pass"
+	FaceFails  = "fail"
+	FaceHangs  = "hang"
+)
+
+// SetFace decides how the next biometric checks end. They pass at first.
+func (a *Authenticator) SetFace(result string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.face = result
+}
+
 type credential struct {
+	conv    bool
 	id      []byte
 	rpID    string
 	rpName  string
@@ -57,7 +74,7 @@ type credential struct {
 // StartAuthenticator connects to the bus, serves the interface, and takes the service's name.
 func StartAuthenticator(t testing.TB, bus, pin string) *Authenticator {
 	t.Helper()
-	a := &Authenticator{pin: pin}
+	a := &Authenticator{pin: pin, face: FacePasses}
 	conn, err := dbus.Connect(bus)
 	if err != nil {
 		t.Fatal(err)
@@ -86,6 +103,7 @@ func (a *Authenticator) methods() map[string]any {
 		"GetAssertion": a.assert, "SetPIN": a.setPIN, "ChangePIN": a.changePIN,
 		"ListCredentials": a.list, "Unblock": a.unblock, "DeleteCredential": a.delete,
 		"Reset": a.reset, "GetTPMConfig": a.getTPMConfig,
+		"GetAssertionWithoutPIN": a.assertWithoutPIN, "SetConvenience": a.setConvenience,
 	}
 }
 
@@ -139,6 +157,9 @@ func (a *Authenticator) getInfo() (map[string]dbus.Variant, *dbus.Error) {
 		"triesLeft":  dbus.MakeVariant(uint32(max(maxFailures-a.failures, 0))), //nolint:gosec // 0 to 8
 		"algorithms": dbus.MakeVariant([]int64{-7}),
 		"lockValid":  dbus.MakeVariant(!a.broken),
+
+		"convenience":      dbus.MakeVariant(a.conv),
+		"convenienceArmed": dbus.MakeVariant(a.conv),
 	}, nil
 }
 
@@ -182,7 +203,13 @@ func (a *Authenticator) find(rpID string, allow [][]byte) ([]map[string]dbus.Var
 			account = c.display
 		}
 
+		methods := []string{"pin"}
+		if a.conv && c.conv {
+			methods = append(methods, "biometric")
+		}
+
 		out = append(out, map[string]dbus.Variant{
+			"methods":      dbus.MakeVariant(methods),
 			"credentialId": dbus.MakeVariant(c.id), "account": dbus.MakeVariant(account),
 			"userName": dbus.MakeVariant(c.user), "userDisplayName": dbus.MakeVariant(c.display),
 			"rpName": dbus.MakeVariant(c.rpName),
@@ -213,7 +240,7 @@ func (a *Authenticator) make(req map[string]dbus.Variant, pinFD dbus.UnixFD) (ma
 	c := credential{
 		id: randomID(), rpID: get[string](req, "rpId"), rpName: get[string](req, "rpName"), userID: get[[]byte](req, "userId"),
 		user: get[string](req, "userName"), display: get[string](req, "userDisplayName"),
-		key: key, created: time.Now(),
+		key: key, created: time.Now(), conv: get[bool](req, "convenience"),
 	}
 	a.creds = append(a.creds, c)
 
@@ -233,11 +260,52 @@ func (a *Authenticator) assert(req map[string]dbus.Variant, pinFD dbus.UnixFD) (
 		return nil, err
 	}
 
+	return a.sign(req, false)
+}
+
+func (a *Authenticator) assertWithoutPIN(req map[string]dbus.Variant) (map[string]dbus.Variant, *dbus.Error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch {
+	case !a.conv:
+		return nil, fail("PinNeeded")
+	case a.face == FaceHangs:
+		a.mu.Unlock()
+		time.Sleep(30 * time.Second)
+		a.mu.Lock()
+
+		return nil, fail("VerificationFailed")
+	case a.face == FaceFails:
+		return nil, fail("VerificationFailed")
+	}
+
+	return a.sign(req, true)
+}
+
+func (a *Authenticator) setConvenience(on bool, fd dbus.UnixFD) *dbus.Error {
+	pin := readPIN(fd)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.check(pin); err != nil {
+		return err
+	}
+
+	a.conv = on
+
+	return nil
+}
+
+// sign signs with a passkey; the caller holds the lock and has checked the user.
+func (a *Authenticator) sign(req map[string]dbus.Variant, withoutPIN bool) (map[string]dbus.Variant, *dbus.Error) {
 	id, rpID := get[[]byte](req, "credentialId"), get[string](req, "rpId")
 	for i := range a.creds {
 		c := &a.creds[i]
 		if !bytes.Equal(c.id, id) || c.rpID != rpID {
 			continue
+		}
+
+		if withoutPIN && !c.conv {
+			return nil, fail("PinNeeded")
 		}
 
 		c.counter++
@@ -305,7 +373,7 @@ func (a *Authenticator) list() ([]map[string]dbus.Variant, *dbus.Error) {
 		out = append(out, map[string]dbus.Variant{
 			"credentialId": dbus.MakeVariant(c.id), "rpId": dbus.MakeVariant(c.rpID),
 			"userName": dbus.MakeVariant(c.user), "userDisplayName": dbus.MakeVariant(c.display),
-			"created": dbus.MakeVariant(c.created.Unix()),
+			"created": dbus.MakeVariant(c.created.Unix()), "convenience": dbus.MakeVariant(c.conv),
 		})
 	}
 

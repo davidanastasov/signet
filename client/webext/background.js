@@ -145,18 +145,25 @@ function showOffer(tabId, offer, dark, accept) {
 // neither draw into it nor script it.
 
 const CHOOSER = api.runtime.getURL("chooser.html");
+const CHECK_HEIGHT = 476; // the window during a face check: one account and the camera
+const VERIFIED_MS = 1100; // how long the checkmark stays
 const choosers = new Map(); // id -> what to do with the port of the page that opened
 
-// Opens the chooser and calls reply once with an account index, or null when the
-// window is closed. Returns a function that closes the window.
+// Opens the window and calls reply with an answer: an account and a method, or
+// a null choice when the window is closed. That ends it, unless a face check
+// starts: the window then stays open, and the user may still switch to the PIN,
+// go back to the accounts or close it. Returns functions that close the window: at once, or after a
+// moment in which it shows that the face check passed, if there was one.
 function openChooser(question, tab, reply) {
   const id = crypto.randomUUID();
   let windowId;
+  let checking = question.checking;
+  const requester = question.site ? 40 : 0; // the line that names a related site
   // The window can close before its page connects, so a closed port alone would miss it.
   const removed = (closed) => {
     if (closed !== windowId) return;
     windowId = undefined;
-    choose(null);
+    choose({ choice: null });
   };
   api.windows.onRemoved.addListener(removed);
   const close = () => {
@@ -165,18 +172,23 @@ function openChooser(question, tab, reply) {
     if (windowId !== undefined) api.windows.remove(windowId).catch(() => {});
     windowId = undefined;
   };
-  const choose = (choice) => {
+  const choose = (answer) => {
     if (!choosers.has(id)) return;
-    close();
-    reply(choice);
+    checking = answer.method === "biometric" && !question.create;
+    if (!checking && !answer.back) close();
+    else if (windowId !== undefined) api.windows.update(windowId, { height: checking ? CHECK_HEIGHT + requester : height }).catch(() => {});
+    reply(answer);
   };
+  let page;
   choosers.set(id, (port) => {
+    page = port;
     port.postMessage(question);
-    port.onMessage.addListener(({ choice }) => choose(Number.isInteger(choice) ? choice : null));
-    port.onDisconnect.addListener(() => choose(null));
+    port.onMessage.addListener(({ choice, method, back }) => choose(Number.isInteger(choice) ? { choice, method } : { choice: null, back }));
+    port.onDisconnect.addListener(() => choose({ choice: null }));
   });
   // Tall enough for the accounts, up to a point; the list scrolls beyond it.
-  const width = 410, height = Math.min(660, 274 + (question.site ? 40 : 0) + 78 * question.accounts.length);
+  const cards = question.create ? 2 : question.accounts.length;
+  const width = 410, height = checking ? CHECK_HEIGHT + requester : Math.min(660, 274 + requester + 78 * cards);
   api.windows.get(tab.windowId)
     .then((w) => ({ left: Math.round(w.left + (w.width - width) / 2), top: Math.round(w.top + (w.height - height) / 3) }))
     .catch(() => ({}))
@@ -185,8 +197,14 @@ function openChooser(question, tab, reply) {
       if (choosers.has(id)) windowId = w.id;
       else api.windows.remove(w.id).catch(() => {}); // cancelled while opening
     })
-    .catch(() => choose(null));
-  return close;
+    .catch(() => choose({ choice: null }));
+  const finish = () => {
+    if (!checking || !page || !choosers.has(id)) return close(); // closed before, for the PIN dialog
+    choosers.delete(id); // nothing the window says matters any more
+    page.postMessage({ verified: true });
+    setTimeout(close, VERIFIED_MS);
+  };
+  return { close, finish };
 }
 
 function serveChooser(port) {
@@ -217,12 +235,12 @@ api.runtime.onConnect.addListener((page) => {
   // can happen before the host starts, while the connection is being checked.
   let host;
   let gone = false;
-  let closeChooser = () => {};
+  let chooser;
   let withdrawOffer = () => {};
   page.onDisconnect.addListener(() => {
     gone = true;
     forget();
-    closeChooser();
+    chooser?.close();
     withdrawOffer();
     host?.disconnect();
   });
@@ -255,17 +273,20 @@ api.runtime.onConnect.addListener((page) => {
         return;
       }
       if (answer.choose) {
-        closeChooser = openChooser(answer.choose, sender.tab, (choice) => host.postMessage({ choice }));
+        chooser = openChooser(answer.choose, sender.tab, (reply) => host.postMessage(reply));
         return;
       }
+      if (answer.close) return chooser?.close(); // the PIN dialog is next
       answered = true;
-      closeChooser();
+      if (answer.result) chooser?.finish();
+      else chooser?.close();
+      chooser = undefined; // the page may go away now; the checkmark stays its moment
       withdrawOffer();
       page.postMessage(answer);
       host.disconnect();
     });
     host.onDisconnect.addListener(() => {
-      closeChooser();
+      chooser?.close();
       withdrawOffer();
       const error = api.runtime.lastError ?? host.error;
       if (answered) return;
@@ -275,7 +296,7 @@ api.runtime.onConnect.addListener((page) => {
     if (asksUser && request.command !== "conditional") {
       cancel = () => {
         answered = true;
-        closeChooser();
+        chooser?.close();
         host.disconnect();
         fail("AbortError", "A newer request replaced this one.", false);
       };

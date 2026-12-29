@@ -72,19 +72,21 @@ Requests and answers are `a{sv}` dictionaries:
 
 | Method | In (`*` required) | Out |
 | --- | --- | --- |
-| `GetInfo` | | `aaguid`, `algorithms`, `pinSet`, `blocked`, `triesLeft`, `residentKey`, `userVerification`, `lockValid` (false: the PIN lock can never be used again) |
+| `GetInfo` | | `aaguid`, `algorithms`, `pinSet`, `blocked`, `triesLeft`, `residentKey`, `userVerification`, `lockValid` (false: the PIN lock can never be used again), `convenience` (turned on), `convenienceArmed` (a face can replace the PIN now) |
 | `GetTPMConfig` | | `manufacturer`, `firmwareVersion` (`t`), `specRevision` (times 100), `ownerAuthSet`, `lockoutAuthSet`, `inLockout`, `lockoutCounter`, `maxAuthFail`, `lockoutInterval` and `lockoutRecovery` (seconds), `missingCommands` (`as`) |
-| `FindCredentials` | `rpId`, `allowList` (`aay`, empty means any) | per match `credentialId`, `account`, and as registered `userName`, `userDisplayName`, `rpName` (empty when unknown) |
-| `MakeCredential` | `rpId*`, `clientDataHash*` (32 bytes), `userId*` (1 to 64 bytes), `algorithms*` (must include -7), `rpName`, `userName`, `userDisplayName`, `residentKey`, `excludeList`; then the PIN pipe | `credentialId`, `authData`, `attestationObject`, `publicKey` (SPKI DER) |
+| `FindCredentials` | `rpId`, `allowList` (`aay`, empty means any) | per match `credentialId`, `account`, and as registered `userName`, `userDisplayName`, `rpName` (empty when unknown), `methods` (`as`: `pin`, and `biometric` if `GetAssertionWithoutPIN` can sign with it now) |
+| `MakeCredential` | `rpId*`, `clientDataHash*` (32 bytes), `userId*` (1 to 64 bytes), `algorithms*` (must include -7), `rpName`, `userName`, `userDisplayName`, `residentKey`, `excludeList`, `convenience` (also allow signing after a face check; only while it is on); then the PIN pipe | `credentialId`, `authData`, `attestationObject`, `publicKey` (SPKI DER) |
 | `GetAssertion` | `rpId*`, `clientDataHash*`, `credentialId*`; then the PIN pipe | `credentialId`, `authData`, `signature` (ASN.1 DER ECDSA), `userHandle` (resident only) |
+| `GetAssertionWithoutPIN` | as `GetAssertion`, no pipe. Takes seconds | as `GetAssertion` |
+| `SetConvenience` | `on` (`b`); then the PIN pipe | |
 | `SetPIN`, `ChangePIN` | PIN pipe(s) as `h` | |
-| `ListCredentials` | | per credential `credentialId`, `rpId`, `userName`, `userDisplayName`, `created` (Unix time) |
+| `ListCredentials` | | per credential `credentialId`, `rpId`, `userName`, `userDisplayName`, `created` (Unix time), `convenience` |
 | `DeleteCredential` | `credentialId` (`ay`); then the PIN pipe | `NoCredentials` if the caller has no passkey with this ID; checked before the PIN |
 | `Unblock`, `Reset` | `uid` (`u`); root only | |
 
 Errors (`com.davidanastasov.Signet1.Error.*`): `NoCredentials`, `CredentialExcluded`, `NotSupported`, `InvalidRequest`,
 `PinNotSet`, `PinExists`, `PinPolicy`, `PinInvalid`, `Blocked` (per-user limit), `PinBlocked` (TPM lockout),
-`DifferentTPM`, `LockInvalid` (the PIN lock can never be used again; only root's `Reset` helps), `Failed`. A refused `Unblock` or `Reset` is `org.freedesktop.DBus.Error.AccessDenied`.
+`DifferentTPM`, `PinNeeded` (no signature without the PIN now), `VerificationFailed` (the face check failed or could not run), `LockInvalid` (the PIN lock can never be used again; only root's `Reset` helps), `Failed`. A refused `Unblock` or `Reset` is `org.freedesktop.DBus.Error.AccessDenied`.
 
 What a client must do, because the service cannot:
 
@@ -92,6 +94,7 @@ What a client must do, because the service cannot:
 - Ask the user for the PIN (pinentry, or its own UI) and pass it as a pipe whose writing end is closed
   (`dbusapi.PINPipe`). The PIN is 1 to 63 bytes. It is never a bus argument.
 - Call `FindCredentials` first and let the user choose an account; `GetAssertion` signs with one credential.
+- After any error of `GetAssertionWithoutPIN`, ask for the PIN. Leave the bus to stop a check: closing the connection does it.
 - Treat `PinInvalid` as a wrong PIN and use `triesLeft` from `GetInfo` to tell the user; stop at `Blocked`.
 - Not pass "no credential for this site" on to websites in a way that tells them whether an account exists.
 

@@ -17,46 +17,122 @@ function element(tag, className, text) {
   return e;
 }
 
+const $ = (id) => document.getElementById(id);
+let selected; // index of the account being checked
+
 port.onDisconnect.addListener(() => window.close()); // the request is over
 document.documentElement.classList.add("loading"); // until the accounts are here
 // In the button's panel there is no other method to go to: closing it leaves the offer.
 if (location.hash.startsWith("#panel-")) {
   document.documentElement.classList.add("panel");
-  document.getElementById("choose").textContent = "Choose a passkey";
-  document.getElementById("cancel").hidden = true;
+  $("choose").textContent = "Choose a passkey";
+  $("cancel").hidden = true;
 }
 
-port.onMessage.addListener(({ rpId, rpName, site, accounts }) => {
-  document.documentElement.classList.remove("loading");
-  document.getElementById("rp-name").textContent = rpName || rpId;
-  // The RP ID is what the browser checked; the name is only what the site says.
-  document.getElementById("rp-id").textContent = rpName ? `(${rpId})` : "";
-  const requester = document.getElementById("requester");
-  requester.hidden = !site;
-  requester.textContent = `Requested by ${site}`;
+// The answer: an account and a method. Only a face check keeps the window open.
+function answer(choice, method) {
+  port.postMessage({ choice, method });
+  if (method === "pin") window.close();
+}
 
-  const list = document.getElementById("accounts");
-  accounts.forEach(({ userName, displayName }, i) => {
-    const name = displayName || userName || "(no name)";
-    const card = element("button", "card");
-    card.type = "button";
-    card.append(element("span", "avatar", initials(displayName || userName)));
-    const text = element("span", "text");
-    text.append(element("span", "name", name));
-    if (userName && userName !== name) text.append(element("span", "user", userName));
-    card.append(text);
-    card.addEventListener("click", () => {
-      port.postMessage({ choice: i });
+// The camera is on for one account: only that one stays on the screen.
+function showChecking(choice) {
+  selected = choice;
+  document.title = "Sign in – Signet";
+  $("choose").textContent = "Sign in";
+  $("purpose").textContent = "to";
+  const cards = document.querySelectorAll(".card");
+  cards.forEach((card, i) => {
+    card.disabled = true;
+    card.parentElement.hidden = i !== choice;
+  });
+  $("back").hidden = cards.length < 2;
+  $("checking").hidden = false;
+  $("status").textContent = "Look at the camera"; // set now, so that screen readers announce it
+}
+
+// Back from the face check, which this stops, to all the accounts.
+function showAccounts() {
+  port.postMessage({ back: true });
+  document.title = "Choose an account – Signet";
+  $("choose").textContent = "Choose an account";
+  $("purpose").textContent = "to sign in to";
+  $("back").hidden = $("checking").hidden = true;
+  const cards = document.querySelectorAll(".card");
+  for (const card of cards) card.disabled = card.parentElement.hidden = false;
+  cards[selected].focus();
+}
+
+function card(title, subtitle, avatar) {
+  const button = element("button", "card");
+  button.type = "button";
+  if (avatar) button.append(element("span", "avatar", avatar));
+  const text = element("span", "text");
+  text.append(element("span", "name", title));
+  if (subtitle) text.append(element("span", "user", subtitle));
+  button.append(text);
+  const item = document.createElement("li");
+  item.append(button);
+  $("accounts").append(item);
+  return button;
+}
+
+// A new passkey: how may it be used? Fixed from then on.
+function askKind({ userName, displayName }) {
+  document.title = "Create a passkey – Signet";
+  $("choose").textContent = "How do you want to sign in?";
+  $("purpose").textContent = `with the new passkey of ${displayName || userName || "this account"} for`;
+  for (const [title, subtitle, method, icon] of [
+    ["PIN or face", "Quicker: look at the camera to sign in", "biometric", "kind-face"],
+    ["PIN only", "Safer: every sign-in needs your PIN", "pin", "kind-pin"],
+  ]) {
+    const button = card(title, subtitle);
+    button.prepend($(icon).content.cloneNode(true));
+    button.addEventListener("click", () => {
+      port.postMessage({ choice: 0, method });
       window.close();
     });
-    const item = document.createElement("li");
-    item.append(card);
-    list.append(item);
+  }
+}
+
+function askAccount(accounts) {
+  accounts.forEach(({ userName, displayName, biometric }, i) => {
+    const name = displayName || userName || "(no name)";
+    const button = card(name, userName !== name ? userName : "", initials(displayName || userName));
+    if (biometric) button.append($("face-icon").content.cloneNode(true));
+    button.addEventListener("click", () => {
+      answer(i, biometric ? "biometric" : "pin");
+      if (biometric) showChecking(i);
+    });
   });
+}
+
+// The face passed: the site has its answer, and background.js closes this window in a moment.
+function showVerified() {
+  $("checking").classList.add("verified");
+  $("status").textContent = "Verified";
+  $("use-pin").disabled = true;
+  $("back").hidden = true;
+}
+
+port.onMessage.addListener(({ rpId, rpName, site, accounts, create, checking, verified }) => {
+  if (verified) return showVerified();
+  document.documentElement.classList.remove("loading");
+  $("rp-name").textContent = rpName || rpId;
+  // The RP ID is what the browser checked; the name is only what the site says.
+  $("rp-id").textContent = rpName ? `(${rpId})` : "";
+  $("requester").hidden = !site;
+  $("requester").textContent = `Requested by ${site}`;
+  if (create) return askKind(accounts[0]);
+  askAccount(accounts);
+  if (checking) showChecking(0);
 });
 
+$("back").addEventListener("click", showAccounts);
+$("use-pin").addEventListener("click", () => answer(selected, "pin"));
+
 const cancel = () => window.close(); // the closed port is the answer
-document.getElementById("cancel").addEventListener("click", cancel);
+$("cancel").addEventListener("click", cancel);
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") cancel();
   if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;

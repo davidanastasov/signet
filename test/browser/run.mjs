@@ -1,11 +1,12 @@
 // Register and log in on a local site that requires user verification and
 // discoverable credentials. Usage: node test/browser/run.mjs [firefox] [brave]
+import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import { deploy, inChooser, line, main, pick, pin, start, until } from "./lib.mjs";
+import { deploy, inChooser, line, main, pick, pin, sleep, start, until, whileChecking } from "./lib.mjs";
 
-const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, open, browser }) => {
+const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, open, browser, face }) => {
   const url = await line(start(join(bin, "rp"), [], { env }).stdout);
   const attempt = await open(url);
   const check = async (what, code, want) => {
@@ -94,7 +95,7 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   const shown = await browser.chooser(pick("Alice"));
   assert.deepEqual(shown, {
     site: "to sign in to Test (localhost)", accounts: [["A", "Alice", "alice"], ["BB", "Bob Builder", "bob"]],
-    button: "Choose another method",
+    button: "Choose another method", height: 430,
   });
   assert.deepEqual(await chosen, { ok: true, uv: true, count: 6 });
   const dialogs = readFileSync(join(home, "log"), "utf8").slice(dialogsBefore);
@@ -116,6 +117,108 @@ const test = (name) => deploy(name, async ({ home, env, bin, daemon, answers, op
   await restore();
   assert.doesNotMatch(daemon.log.slice(before), /method=GetAssertion/, "a closed chooser reached the service");
   console.log(`${name}: ok: closing the chooser cancels`);
+
+  // Convenience: the new passkey's kind is chosen in the window, then the PIN.
+  const signet = (...args) => execFileSync(join(bin, "signet"), args, { env, encoding: "utf8" });
+  const dialogCount = () => readFileSync(join(home, "log"), "utf8").split("GETPIN").length - 1;
+  answers(pin);
+  signet("convenience", "on");
+  const create = (id, user) => `navigator.credentials.create({publicKey: {challenge: new Uint8Array(32), rp: {name: "Test"},
+    user: {id: new Uint8Array([${id}]), name: "${user}", displayName: ""}, pubKeyCredParams: [{type: "public-key", alg: -7}],
+    authenticatorSelection: {residentKey: "required", userVerification: "required"}}}).then((c) => c.type)`;
+  answers(pin);
+  const creating = attempt(create(3, "carol"));
+  const kinds = await browser.chooser(pick("PIN or face"));
+  assert.deepEqual(kinds.accounts.map(([title]) => title), ["PIN or face", "PIN only"]);
+  assert.equal(kinds.site, "with the new passkey of carol for Test (localhost)");
+  assert.equal(await creating, "public-key");
+  assert.match(signet("passkey", "list"), /carol +PIN or face/);
+  console.log(`${name}: ok: the kind of a new passkey is chosen in the window`);
+
+  // Several accounts: a click on one starts its method.
+  const get = `navigator.credentials.get({publicKey: {challenge: new Uint8Array(32)}}).then((c) => new Uint8Array(c.response.userHandle)[0])`;
+  const byName = (n) => `[...document.querySelectorAll(".card")].find((c) => c.querySelector(".name").textContent === "${n}")`;
+  answers(pin);
+  let signing = attempt(get);
+  await browser.chooser(pick("Alice"));
+  assert.equal(await signing, "user-1".charCodeAt(0));
+  assert.equal(face.checks, 0);
+  console.log(`${name}: ok: a click on a PIN-only account opens the PIN dialog`);
+
+  // Back from the camera: it stops, the list is as before, and another account can sign in.
+  face.result = "hang";
+  answers(pin);
+  signing = attempt(get);
+  await browser.chooser(pick("carol"));
+  await until("the check", () => face.checks === 1);
+  await browser.chooser(whileChecking(`document.getElementById("back").click()`));
+  await until("the camera to stop", () => face.cancelled === 1);
+  await sleep(300); // for the window to resize
+  const restored = await browser.chooser(pick("Alice"));
+  assert.equal(restored.site, "to sign in to Test (localhost)");
+  assert.equal(restored.height, 508);
+  assert.equal(await signing, "user-1".charCodeAt(0));
+  face.result = "ok";
+  face.checks = face.cancelled = 0;
+  console.log(`${name}: ok: back from the camera to the accounts`);
+
+  // The site has its answer; the window shows a checkmark for a moment, then closes.
+  const verified = async () => {
+    const shown = await browser.chooser(whileChecking().replace('document.getElementById("checking").hidden', '!document.querySelector("#checking.verified")'));
+    assert.deepEqual(shown, { title: "Sign in", status: "Verified", cards: 1, height: 476 });
+    await sleep(1500);
+  };
+  let pins = dialogCount();
+  signing = attempt(get);
+  const three = await browser.chooser(inChooser(`
+    if (document.querySelectorAll(".card .face-icon").length !== 1) return;
+    ${byName("carol")}.click();`));
+  assert.equal(three.height, 508, "an account with face changed the height of the list");
+  assert.equal((await browser.chooser(whileChecking())).status, "Look at the camera");
+  assert.equal(await signing, 3);
+  await verified();
+  assert.equal(dialogCount(), pins, "a PIN dialog was shown");
+  assert.equal(face.checks, 1);
+  console.log(`${name}: ok: a click on an account with face starts the camera on the single-account screen, no PIN`);
+
+  // One account: the camera starts at once.
+  const list = signet("passkey", "list").trim().split("\n").slice(1).map((l) => l.trim().split(/ {2,}/));
+  for (const [, , account, , id] of list.filter((l) => l[2] !== "carol")) {
+    answers(pin);
+    signet("passkey", "delete", id);
+    console.log(`${name}: deleted ${account}`);
+  }
+  pins = dialogCount();
+  signing = attempt(get);
+  assert.equal((await browser.chooser(whileChecking())).status, "Look at the camera");
+  assert.equal(await signing, 3);
+  await verified();
+  assert.equal(dialogCount(), pins);
+  console.log(`${name}: ok: one account, face at once`);
+
+  face.result = "no";
+  answers(pin);
+  assert.equal(await attempt(get), 3);
+  assert.equal(dialogCount(), ++pins);
+  console.log(`${name}: ok: a failed face opens the PIN dialog`);
+
+  face.result = "hang";
+  answers(pin);
+  signing = attempt(get);
+  await until("the check", () => face.checks === 4);
+  await browser.chooser(whileChecking(`document.getElementById("use-pin").click()`));
+  assert.equal(await signing, 3);
+  assert.equal(dialogCount(), ++pins);
+  await until("the camera to stop", () => face.cancelled === 1);
+  console.log(`${name}: ok: "Use PIN" stops the camera`);
+
+  answers(pin);
+  signet("convenience", "off"); // also empties the keyring entry
+  face.result = "ok";
+  answers(pin);
+  assert.equal(await attempt(get), 3);
+  assert.equal(face.checks, 4, "a check ran while convenience was off");
+  console.log(`${name}: ok: off again, the same passkey takes the PIN`);
 
   // A first hint of "security-key" or "hybrid" goes to the browser's own WebAuthn,
   // which has no authenticator here; the request is aborted after a moment.

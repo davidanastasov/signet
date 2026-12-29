@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -69,6 +70,10 @@ type Info struct {
 	// LockValid is false when the PIN lock can never be used again: only an
 	// administrator's reset helps. True when an older service does not say.
 	LockValid bool
+	// Convenience is on: passkeys made for it can sign in after a face or
+	// fingerprint check, while Armed. A PIN entry arms it.
+	Convenience bool
+	Armed       bool
 }
 
 // TPMConfig is how the TPM is set up, as GetTPMConfig reports it.
@@ -93,6 +98,7 @@ type Account struct {
 	UserName     string
 	DisplayName  string
 	RPName       string
+	Biometric    bool // GetAssertionWithoutPIN can sign with it now
 }
 
 type MakeCredentialRequest struct {
@@ -105,6 +111,7 @@ type MakeCredentialRequest struct {
 	ResidentKey    bool
 	Algorithms     []int64
 	ExcludeList    [][]byte
+	Convenience    bool // also allow signing after a biometric check
 }
 
 type Registration struct {
@@ -133,6 +140,7 @@ type Credential struct {
 	UserName     string
 	DisplayName  string
 	Created      time.Time
+	Convenience  bool // made for signing in without the PIN
 }
 
 // WrongPIN is a PIN the service refused.
@@ -179,6 +187,7 @@ func (c *Client) Info(ctx context.Context) (Info, error) {
 	return Info{
 		get[bool](a, "pinSet", true), get[bool](a, "blocked", true), get[uint32](a, "triesLeft", true),
 		get[[]int64](a, "algorithms", true), lockValid,
+		get[bool](a, "convenience", false), get[bool](a, "convenienceArmed", false),
 	}, a.err
 }
 
@@ -224,6 +233,7 @@ func (c *Client) Find(ctx context.Context, rpID string, allow [][]byte) ([]Accou
 		out[i] = Account{
 			get[[]byte](a, "credentialId", true), get[string](a, "account", true),
 			get[string](a, "userName", false), get[string](a, "userDisplayName", false), get[string](a, "rpName", false),
+			slices.Contains(get[[]string](a, "methods", false), "biometric"),
 		}
 	}
 
@@ -239,7 +249,7 @@ func (c *Client) MakeCredential(ctx context.Context, r MakeCredentialRequest, pi
 	req := map[string]any{
 		"rpId": r.RPID, "rpName": r.RPName, "clientDataHash": r.ClientDataHash, "userId": r.UserID,
 		"userName": r.UserName, "userDisplayName": r.DisplayName, "residentKey": r.ResidentKey,
-		"algorithms": r.Algorithms, "excludeList": r.ExcludeList,
+		"algorithms": r.Algorithms, "excludeList": r.ExcludeList, "convenience": r.Convenience,
 	}
 	var m map[string]dbus.Variant
 	if err := c.CallWithPINs(ctx, "MakeCredential", &m, []any{req}, pin); err != nil {
@@ -256,12 +266,31 @@ func (c *Client) MakeCredential(ctx context.Context, r MakeCredentialRequest, pi
 
 // GetAssertion signs. A refused PIN returns WrongPIN.
 func (c *Client) GetAssertion(ctx context.Context, r GetAssertionRequest, pin string) (*Assertion, error) {
-	req := map[string]any{"rpId": r.RPID, "clientDataHash": r.ClientDataHash, "credentialId": r.CredentialID}
 	var m map[string]dbus.Variant
-	if err := c.CallWithPINs(ctx, "GetAssertion", &m, []any{req}, pin); err != nil {
+	if err := c.CallWithPINs(ctx, "GetAssertion", &m, []any{r.fields()}, pin); err != nil {
 		return nil, c.wrongPIN(ctx, err)
 	}
 
+	return assertion(m)
+}
+
+// GetAssertionWithoutPIN signs after the service has checked the user's face or
+// fingerprint, which takes seconds. Any error means: ask for the PIN. Closing
+// the connection stops the check.
+func (c *Client) GetAssertionWithoutPIN(ctx context.Context, r GetAssertionRequest) (*Assertion, error) {
+	var m map[string]dbus.Variant
+	if err := c.Call(ctx, "GetAssertionWithoutPIN", &m, r.fields()); err != nil {
+		return nil, err
+	}
+
+	return assertion(m)
+}
+
+func (r GetAssertionRequest) fields() map[string]any {
+	return map[string]any{"rpId": r.RPID, "clientDataHash": r.ClientDataHash, "credentialId": r.CredentialID}
+}
+
+func assertion(m map[string]dbus.Variant) (*Assertion, error) {
 	a := &answer{in: m}
 
 	return &Assertion{
@@ -295,6 +324,11 @@ func (c *Client) ChangePIN(ctx context.Context, oldPIN, newPIN string) error {
 	return c.CallWithPINs(ctx, "ChangePIN", nil, nil, oldPIN, newPIN)
 }
 
+// SetConvenience turns signing in without the PIN on or off. A refused PIN returns WrongPIN.
+func (c *Client) SetConvenience(ctx context.Context, on bool, pin string) error {
+	return c.wrongPIN(ctx, c.CallWithPINs(ctx, "SetConvenience", nil, []any{on}, pin))
+}
+
 // List returns all the caller's passkeys.
 func (c *Client) List(ctx context.Context) ([]Credential, error) {
 	var list []map[string]dbus.Variant
@@ -309,7 +343,7 @@ func (c *Client) List(ctx context.Context) ([]Credential, error) {
 		out[i] = Credential{
 			get[[]byte](a, "credentialId", true), get[string](a, "rpId", true),
 			get[string](a, "userName", true), get[string](a, "userDisplayName", true),
-			time.Unix(get[int64](a, "created", true), 0),
+			time.Unix(get[int64](a, "created", true), 0), get[bool](a, "convenience", false),
 		}
 	}
 

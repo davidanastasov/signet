@@ -112,7 +112,7 @@ func TestLockoutSurvivesDaemonRestart(t *testing.T) {
 
 func TestNoSecretOnDisk(t *testing.T) {
 	f := newFixture(t)
-	if _, _, err := f.vault.NewKey([32]byte{1}); err != nil {
+	if _, _, err := f.vault.NewKey([32]byte{1}, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -213,7 +213,7 @@ func TestUsersAreSeparate(t *testing.T) {
 	}
 
 	rp := [32]byte{1}
-	key, _, err := vaults[1000].NewKey(rp)
+	key, _, err := vaults[1000].NewKey(rp, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +292,7 @@ func TestInvalidLock(t *testing.T) {
 			}
 		}
 
-		if n, err := f.store.Failures(); err != nil || n != 0 {
+		if n, _, err := f.store.Failures(); err != nil || n != 0 {
 			t.Errorf("stale %v: %d failures counted, %v", stale, n, err)
 		}
 

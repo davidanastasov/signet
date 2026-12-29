@@ -135,7 +135,8 @@ func TestCLI(t *testing.T) {
 		t.Fatalf("list: %s", out)
 	}
 
-	if out := cli("status"); !strings.Contains(out, "PIN       ok    set, 8 wrong PINs left\nPasskeys  info  2\nTPM       ok    set up safely\n") {
+	if out := cli("status"); !strings.Contains(out, "PIN          ok    set, 8 wrong PINs left\nConvenience  info  off: every sign-in takes the PIN\n"+
+		"Passkeys     info  2\nTPM          ok    set up safely\n") {
 		t.Fatalf("status: %s", out)
 	}
 
@@ -221,4 +222,38 @@ func TestAttackRunsNativeHost(t *testing.T) {
 		return strings.Contains(string(b), "GETPIN")
 	})
 	report("1a-daemon (runs native host)", "prompts user", "the PIN dialog names the site the attacker claims")
+}
+
+func TestCLIConvenience(t *testing.T) {
+	d := deploy(t)
+	program, log := fakes.Pinentry(t, t.TempDir(), pin, pin, pin)
+	bin := build(t, "../cmd/signet")
+	cli := func(args ...string) (string, error) {
+		cmd := exec.Command(bin, args...)
+		cmd.Env = d.env("SIGNET_PINENTRY=" + program)
+		out, err := cmd.CombinedOutput()
+
+		return string(out), err
+	}
+	must := func(want string, args ...string) {
+		t.Helper()
+		if out, err := cli(args...); err != nil || !strings.Contains(out, want) {
+			t.Fatalf("%v: want %q, got %v\n%s", args, want, err, out)
+		}
+	}
+	if out, err := cli("passkey", "create", rpID, "alice", "--discoverable", "--convenience"); err == nil || !strings.Contains(out, "signet convenience on") {
+		t.Fatalf("while off: %v\n%s", err, out)
+	}
+
+	must("convenience is on", "convenience", "on")
+	must("on: your face can replace the PIN", "status")
+	must("id:", "passkey", "create", rpID, "alice", "--discoverable", "--convenience")
+	must("PIN or face", "passkey", "list")
+	must("signature:", "passkey", "sign", rpID)
+	d.auth.SetFace(fakes.FaceFails)
+	must("Enter your PIN", "passkey", "sign", rpID)
+	dialogs, err := os.ReadFile(log)
+	if err != nil || strings.Count(string(dialogs), "GETPIN") != 3 || !strings.Contains(string(dialogs), "Turn on signing in without the PIN") {
+		t.Fatalf("want 3 PIN dialogs, %v:\n%s", err, dialogs)
+	}
 }
